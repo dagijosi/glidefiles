@@ -1,0 +1,19 @@
+[package]
+name = "glidefiles-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "glidefiles"
+path = "src/main.rs"
+
+[dependencies]
+arboard = "3"
+crossbeam-channel = "0.5"
+eframe = { version = "0.31", features = ["default_fonts", "glow"] }
+egui = "0.31"
+egui_extras = { version = "0.31", features = ["all_loaders"] }
+glidefiles-core = { path = "../glidefiles-core" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+open = "5"
