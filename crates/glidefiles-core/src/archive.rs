@@ -6,6 +6,10 @@ use std::io::{self, Read};
 use std::path::Path;
 use zip::ZipArchive;
 
+const MAX_ARCHIVE_ENTRIES: usize = 50_000;
+const MAX_EXTRACT_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB safety cap
+const MAX_EXTRACT_SINGLE_FILE_BYTES: u64 = 1 * 1024 * 1024 * 1024; // 1 GiB per file
+
 /// Lists direct children inside a ZIP archive under `inner_prefix` (e.g. "" or "src/").
 pub fn list_zip_dir(archive_path: &Path, inner_prefix: &str) -> Result<Vec<FileEntry>> {
     let file = File::open(archive_path)
@@ -23,7 +27,8 @@ pub fn list_zip_dir(archive_path: &Path, inner_prefix: &str) -> Result<Vec<FileE
 
     let mut seen: BTreeMap<String, FileEntry> = BTreeMap::new();
 
-    for i in 0..zip.len() {
+    let total = zip.len().min(MAX_ARCHIVE_ENTRIES);
+    for i in 0..total {
         let Ok(entry) = zip.by_index_raw(i) else {
             continue;
         };
@@ -103,7 +108,7 @@ pub fn read_zip_entry_prefix(
     Ok(buf)
 }
 
-/// Extracts an entire ZIP archive into `dest_dir` with progress callback.
+/// Extracts an entire ZIP archive into `dest_dir` with progress callback and size guards.
 pub fn extract_zip(
     archive_path: &Path,
     dest_dir: &Path,
@@ -112,7 +117,14 @@ pub fn extract_zip(
     let file = File::open(archive_path)?;
     let mut zip = ZipArchive::new(file)?;
     let total = zip.len();
+    if total > MAX_ARCHIVE_ENTRIES {
+        anyhow::bail!(
+            "Archive has too many entries ({total} > {MAX_ARCHIVE_ENTRIES})"
+        );
+    }
     std::fs::create_dir_all(dest_dir)?;
+
+    let mut total_written: u64 = 0;
 
     for i in 0..total {
         let mut entry = zip.by_index(i)?;
@@ -127,11 +139,26 @@ pub fn extract_zip(
         if entry.is_dir() {
             std::fs::create_dir_all(&out_path)?;
         } else {
+            let remaining = MAX_EXTRACT_TOTAL_BYTES.saturating_sub(total_written);
+            if remaining == 0 {
+                anyhow::bail!("Extraction aborted: archive exceeds 2 GiB safety limit");
+            }
+            let file_limit = remaining.min(MAX_EXTRACT_SINGLE_FILE_BYTES);
             if let Some(parent) = out_path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
             let mut outfile = File::create(&out_path)?;
-            io::copy(&mut entry, &mut outfile)?;
+            let mut limited = (&mut entry).take(file_limit + 1);
+            let written = io::copy(&mut limited, &mut outfile)?;
+            if written > file_limit {
+                drop(outfile);
+                let _ = std::fs::remove_file(&out_path);
+                anyhow::bail!(
+                    "Extraction aborted: '{}' exceeds uncompressed safety limit",
+                    label
+                );
+            }
+            total_written = total_written.saturating_add(written);
         }
     }
     Ok(())

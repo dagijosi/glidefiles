@@ -1,0 +1,1022 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod thumbnails;
+mod window_state;
+
+use glidefiles_core::archive::list_zip_dir;
+use glidefiles_core::config::{AppConfig, ThemePreset, ViewMode};
+use glidefiles_core::fs_ops::{
+    apply_undo, create_job_channel, spawn_copy_or_move, spawn_delete, spawn_extract_zip,
+    spawn_folder_size, validate_entry_name,
+};
+use glidefiles_core::model::{sort_entries, EntryKind, FileEntry, SortColumn, SortDirection};
+use glidefiles_core::{JobEvent, UndoAction};
+use glidefiles_core::preview::load_preview;
+use glidefiles_core::system::{default_start_dir, list_drives, quick_access_items};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, UNIX_EPOCH};
+use tauri::State;
+use thumbnails::ThumbnailCache;
+use window_state::WindowStateManager;
+
+struct AppState {
+    undo_stack: Arc<Mutex<Vec<UndoAction>>>,
+    thumbs: Arc<ThumbnailCache>,
+    window_state: WindowStateManager,
+}
+
+#[derive(Serialize)]
+struct EntryDto {
+    name: String,
+    path: String,
+    kind: String,
+    size: u64,
+    modified_epoch_secs: Option<i64>,
+    extension: String,
+    is_hidden: bool,
+    archive_root: Option<String>,
+    archive_inner: Option<String>,
+}
+
+impl From<FileEntry> for EntryDto {
+    fn from(e: FileEntry) -> Self {
+        let kind = match e.kind {
+            EntryKind::Directory => "dir",
+            EntryKind::Symlink => "symlink",
+            EntryKind::Archive => "archive",
+            EntryKind::File => "file",
+        }
+        .to_string();
+        Self {
+            name: e.name,
+            path: e.path.to_string_lossy().to_string(),
+            kind,
+            size: e.size,
+            modified_epoch_secs: e.modified_epoch_secs,
+            extension: e.extension,
+            is_hidden: e.is_hidden,
+            archive_root: e.archive_root.map(|p| p.to_string_lossy().to_string()),
+            archive_inner: e.archive_inner,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct DirResponse {
+    entries: Vec<EntryDto>,
+    elapsed_ms: f64,
+    path: String,
+    archive_inner: Option<String>,
+}
+
+#[derive(Serialize)]
+struct QuickAccessDto {
+    label: String,
+    path: String,
+}
+
+#[derive(Serialize)]
+struct DriveDto {
+    name: String,
+    mount_point: String,
+    total_bytes: u64,
+    available_bytes: u64,
+    file_system: String,
+    used_fraction: f32,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type")]
+enum PreviewDto {
+    Text {
+        title: String,
+        body: String,
+        truncated: bool,
+    },
+    Image {
+        title: String,
+        data_url: Option<String>,
+        size_bytes: u64,
+    },
+    ArchiveList {
+        title: String,
+        items: Vec<String>,
+        total_items: usize,
+    },
+    DirectoryInfo {
+        title: String,
+        child_count: usize,
+    },
+    BinaryInfo {
+        title: String,
+        kind: String,
+        size_bytes: u64,
+    },
+    Error {
+        title: String,
+        message: String,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+struct ConfigDto {
+    theme: String,
+    accent_rgb: [u8; 3],
+    show_hidden: bool,
+    dual_pane: bool,
+    show_preview_pane: bool,
+    view_mode: String,
+    bookmarks: Vec<String>,
+    confirm_delete: bool,
+}
+
+impl From<&AppConfig> for ConfigDto {
+    fn from(c: &AppConfig) -> Self {
+        let theme = match c.theme {
+            ThemePreset::MidnightMica => "midnight",
+            ThemePreset::Obsidian => "obsidian",
+            ThemePreset::SlateFrost => "slate",
+            ThemePreset::CleanLight => "light",
+        }
+        .to_string();
+        let view_mode = match c.view_mode {
+            ViewMode::Details => "list",
+            ViewMode::Grid => "grid",
+        }
+        .to_string();
+        Self {
+            theme,
+            accent_rgb: c.accent_rgb,
+            show_hidden: c.show_hidden,
+            dual_pane: c.dual_pane,
+            show_preview_pane: c.show_preview_pane,
+            view_mode,
+            bookmarks: c.bookmarks.clone(),
+            confirm_delete: c.confirm_delete,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct BootstrapResponse {
+    config: ConfigDto,
+    config_path: Option<String>,
+    default_dir: String,
+    quick_access: Vec<QuickAccessDto>,
+    initial_dir: DirResponse,
+}
+
+#[tauri::command]
+async fn bootstrap() -> Result<BootstrapResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = AppConfig::load();
+        let config_dto = ConfigDto::from(&cfg);
+        let config_path = AppConfig::config_path().map(|p| p.to_string_lossy().to_string());
+        let start_dir_pb = default_start_dir();
+        let start_dir = start_dir_pb.to_string_lossy().to_string();
+        let quick_access = quick_access_items()
+            .into_iter()
+            .map(|i| QuickAccessDto {
+                label: i.label.to_string(),
+                path: i.path.to_string_lossy().to_string(),
+            })
+            .collect();
+
+        let start = Instant::now();
+        let mut entries = read_dir_fast(&start_dir_pb).unwrap_or_default();
+        sort_entries(&mut entries, SortColumn::Name, SortDirection::Ascending);
+        let initial_dir = DirResponse {
+            entries: entries.into_iter().map(EntryDto::from).collect(),
+            elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+            path: start_dir.clone(),
+            archive_inner: None,
+        };
+
+        Ok(BootstrapResponse {
+            config: config_dto,
+            config_path,
+            default_dir: start_dir,
+            quick_access,
+            initial_dir,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_default_dir() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| default_start_dir().to_string_lossy().to_string())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_quick_access() -> Result<Vec<QuickAccessDto>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        quick_access_items()
+            .into_iter()
+            .map(|i| QuickAccessDto {
+                label: i.label.to_string(),
+                path: i.path.to_string_lossy().to_string(),
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_drives() -> Result<Vec<DriveDto>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        list_drives()
+            .into_iter()
+            .map(|d| {
+                let used_fraction = d.used_fraction();
+                DriveDto {
+                    name: d.name,
+                    mount_point: d.mount_point.to_string_lossy().to_string(),
+                    total_bytes: d.total_bytes,
+                    available_bytes: d.available_bytes,
+                    file_system: d.file_system,
+                    used_fraction,
+                }
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_directory(
+    path: String,
+    archive_inner: Option<String>,
+    sort_col: Option<String>,
+    sort_dir: Option<String>,
+) -> Result<DirResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let start = Instant::now();
+        let mut entries = if let Some(ref inner) = archive_inner {
+            list_zip_dir(Path::new(&path), inner).map_err(|e| e.to_string())?
+        } else {
+            read_dir_fast(Path::new(&path)).map_err(|e| e.to_string())?
+        };
+        let col = match sort_col.as_deref() {
+            Some("size") => SortColumn::Size,
+            Some("type") => SortColumn::Type,
+            Some("modified") => SortColumn::Modified,
+            _ => SortColumn::Name,
+        };
+        let dir = match sort_dir.as_deref() {
+            Some("desc") => SortDirection::Descending,
+            _ => SortDirection::Ascending,
+        };
+        sort_entries(&mut entries, col, dir);
+        Ok(DirResponse {
+            entries: entries.into_iter().map(EntryDto::from).collect(),
+            elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+            path,
+            archive_inner,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn read_dir_fast(path: &Path) -> Result<Vec<FileEntry>, std::io::Error> {
+    let rd = std::fs::read_dir(path)?;
+    let mut entries = Vec::with_capacity(256);
+    for item in rd {
+        let Ok(dir_entry) = item else { continue };
+        let entry_path = dir_entry.path();
+        let name = dir_entry.file_name().to_string_lossy().to_string();
+        let ft = dir_entry.file_type().ok();
+        let is_symlink = ft.map(|t| t.is_symlink()).unwrap_or(false);
+        let is_dir = ft.map(|t| t.is_dir()).unwrap_or(false);
+        let meta = dir_entry.metadata().ok();
+        let is_hidden = is_hidden_or_system(&name, &entry_path, is_symlink, meta.as_ref());
+        let size = if is_dir {
+            0
+        } else {
+            meta.as_ref().map(|m| m.len()).unwrap_or(0)
+        };
+        let modified_epoch_secs = meta
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64);
+        let extension = if is_dir {
+            String::new()
+        } else {
+            entry_path
+                .extension()
+                .map(|e| e.to_string_lossy().to_string())
+                .unwrap_or_default()
+        };
+        let kind = if is_symlink {
+            EntryKind::Symlink
+        } else if is_dir {
+            EntryKind::Directory
+        } else if glidefiles_core::model::is_archive_ext(&extension) {
+            EntryKind::Archive
+        } else {
+            EntryKind::File
+        };
+        entries.push(FileEntry {
+            name,
+            path: entry_path,
+            kind,
+            size,
+            modified_epoch_secs,
+            extension,
+            is_hidden,
+            archive_root: None,
+            archive_inner: None,
+        });
+    }
+    Ok(entries)
+}
+
+#[cfg(windows)]
+fn is_hidden_or_system(
+    name: &str,
+    path: &Path,
+    is_symlink: bool,
+    meta: Option<&std::fs::Metadata>,
+) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    if name.starts_with('.') {
+        return true;
+    }
+    const HIDDEN_OR_SYSTEM: u32 = 0x2 | 0x4;
+    if !is_symlink {
+        if let Some(m) = meta {
+            return (m.file_attributes() & HIDDEN_OR_SYSTEM) != 0;
+        }
+    }
+    std::fs::symlink_metadata(path)
+        .map(|m| (m.file_attributes() & HIDDEN_OR_SYSTEM) != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+fn is_hidden_or_system(
+    name: &str,
+    _path: &Path,
+    _is_symlink: bool,
+    _meta: Option<&std::fs::Metadata>,
+) -> bool {
+    name.starts_with('.')
+}
+
+#[tauri::command]
+async fn search_directory(
+    root: String,
+    query: String,
+    show_hidden: bool,
+) -> Result<DirResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let start = Instant::now();
+        let q = query.trim().to_ascii_lowercase();
+        let mut results = Vec::new();
+        for entry in walkdir_entries(Path::new(&root), show_hidden) {
+            if glidefiles_core::search::matches_query(&entry.name, &q) {
+                results.push(EntryDto::from(entry));
+                if results.len() >= 2000 {
+                    break;
+                }
+            }
+        }
+        Ok(DirResponse {
+            entries: results,
+            elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+            path: root,
+            archive_inner: None,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn walkdir_entries(root: &Path, show_hidden: bool) -> Vec<FileEntry> {
+    let mut stack = vec![root.to_path_buf()];
+    let mut out = Vec::new();
+    while let Some(dir) = stack.pop() {
+        let Ok(list) = read_dir_fast(&dir) else {
+            continue;
+        };
+        for e in list {
+            if !show_hidden && e.is_hidden {
+                continue;
+            }
+            if e.is_dir() && e.kind != EntryKind::Symlink {
+                stack.push(e.path.clone());
+            }
+            out.push(e);
+            if out.len() >= 40_000 {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+#[tauri::command]
+async fn get_thumbnail(
+    path: String,
+    size: i32,
+    is_dir: bool,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    let cache = Arc::clone(&state.thumbs);
+    tauri::async_runtime::spawn_blocking(move || cache.get_or_load(&path, size, is_dir))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_entry(path: String) -> Result<(), String> {
+    open::that(path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn reveal_in_explorer(path: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{path}"))
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .args(["-R", &path])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        if let Some(p) = Path::new(&path).parent() {
+            open::that(p).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn open_with_dialog(path: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        std::process::Command::new("rundll32.exe")
+            .args(["shell32.dll,OpenAs_RunDLL", &path])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        open::that(path).map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+fn open_terminal_here(path: String) -> Result<(), String> {
+    let pb = PathBuf::from(&path);
+    let dir = if pb.is_dir() {
+        pb
+    } else {
+        pb.parent().map(|p| p.to_path_buf()).unwrap_or(pb)
+    };
+    #[cfg(windows)]
+    {
+        if std::process::Command::new("wt.exe")
+            .arg("-d")
+            .arg(&dir)
+            .spawn()
+            .is_ok()
+        {
+            return Ok(());
+        }
+        // Use current_dir directly instead of interpolating path into PowerShell -Command.
+        std::process::Command::new("powershell.exe")
+            .arg("-NoExit")
+            .current_dir(&dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        open::that(dir).map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+fn show_properties(path: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW};
+
+        let verb: Vec<u16> = OsStr::new("properties")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let file: Vec<u16> = OsStr::new(&path)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_INVOKEIDLIST,
+            lpVerb: PCWSTR(verb.as_ptr()),
+            lpFile: PCWSTR(file.as_ptr()),
+            nShow: 5, // SW_SHOW
+            ..Default::default()
+        };
+        unsafe {
+            ShellExecuteExW(&mut info).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Properties dialog is currently Windows-only".to_string())
+    }
+}
+
+#[tauri::command]
+fn duplicate_entry(path: String) -> Result<String, String> {
+    let src = PathBuf::from(&path);
+    let parent = src.parent().ok_or("No parent directory")?;
+    let stem = src
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "item".to_string());
+    let ext = src
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+
+    let mut dst = parent.join(format!("{stem} - Copy{ext}"));
+    let mut n = 2;
+    while dst.exists() {
+        dst = parent.join(format!("{stem} - Copy ({n}){ext}"));
+        n += 1;
+    }
+
+    if src.is_dir() {
+        copy_dir_recursive(&src, &dst).map_err(|e| e.to_string())?;
+    } else {
+        std::fs::copy(&src, &dst).map_err(|e| e.to_string())?;
+    }
+    Ok(dst.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        if ty.is_symlink() {
+            continue;
+        }
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &dst.join(entry.file_name()))?;
+        } else {
+            std::fs::copy(entry.path(), dst.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn create_folder(dir: String, name: String, state: State<'_, AppState>) -> Result<String, String> {
+    let valid_name = validate_entry_name(&name).map_err(|e| e.to_string())?;
+    let target = PathBuf::from(&dir).join(valid_name);
+    if target.exists() {
+        return Err("A folder or file with that name already exists".to_string());
+    }
+    std::fs::create_dir(&target).map_err(|e| e.to_string())?;
+    if let Ok(mut stack) = state.undo_stack.lock() {
+        stack.push(UndoAction::CreateDir {
+            path: target.clone(),
+        });
+    }
+    Ok(target.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn rename_entry(path: String, new_name: String, state: State<'_, AppState>) -> Result<String, String> {
+    let valid_name = validate_entry_name(&new_name).map_err(|e| e.to_string())?;
+    let src = PathBuf::from(&path);
+    let parent = src.parent().ok_or("No parent directory")?;
+    let dst = parent.join(valid_name);
+    if dst == src {
+        return Ok(dst.to_string_lossy().to_string());
+    }
+    if dst.exists() {
+        return Err("An item with that name already exists".to_string());
+    }
+    std::fs::rename(&src, &dst).map_err(|e| e.to_string())?;
+    if let Ok(mut stack) = state.undo_stack.lock() {
+        stack.push(UndoAction::Rename {
+            from: src,
+            to: dst.clone(),
+        });
+    }
+    Ok(dst.to_string_lossy().to_string())
+}
+
+#[derive(Deserialize)]
+struct RenamePairDto {
+    path: String,
+    new_name: String,
+}
+
+#[tauri::command]
+fn bulk_rename(pairs: Vec<RenamePairDto>, state: State<'_, AppState>) -> Result<String, String> {
+    let mut ok_count = 0usize;
+    let mut err_count = 0usize;
+    let mut undos = Vec::new();
+    for pair in pairs {
+        let Ok(valid_name) = validate_entry_name(&pair.new_name) else {
+            err_count += 1;
+            continue;
+        };
+        let src = PathBuf::from(&pair.path);
+        let Some(parent) = src.parent() else {
+            err_count += 1;
+            continue;
+        };
+        let dst = parent.join(valid_name);
+        if dst == src {
+            continue;
+        }
+        if dst.exists() {
+            err_count += 1;
+            continue;
+        }
+        if std::fs::rename(&src, &dst).is_ok() {
+            undos.push(UndoAction::Rename { from: src, to: dst });
+            ok_count += 1;
+        } else {
+            err_count += 1;
+        }
+    }
+    if !undos.is_empty() {
+        if let Ok(mut stack) = state.undo_stack.lock() {
+            stack.extend(undos);
+        }
+    }
+    if err_count > 0 {
+        Ok(format!("Renamed {ok_count} item(s), {err_count} skipped"))
+    } else {
+        Ok(format!("Renamed {ok_count} item(s)"))
+    }
+}
+
+#[tauri::command]
+async fn calculate_folder_size(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (tx, rx) = create_job_channel();
+        let _handle = spawn_folder_size(1, PathBuf::from(path), tx);
+        while let Ok(ev) = rx.recv() {
+            match ev {
+                JobEvent::Finished { summary, .. } => return Ok(summary),
+                JobEvent::Failed { error, .. } => return Err(error),
+                JobEvent::Progress { .. } => {}
+            }
+        }
+        Err("Folder size calculation cancelled".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn open_config_folder() -> Result<(), String> {
+    let path = AppConfig::config_path().ok_or("Config path unavailable")?;
+    let dir = path.parent().ok_or("Config directory unavailable")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    open::that(dir).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn delete_entries(paths: Vec<String>, permanent: bool) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let targets: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        let (tx, rx) = create_job_channel();
+        let _handle = spawn_delete(1, targets, permanent, tx);
+        while let Ok(ev) = rx.recv() {
+            match ev {
+                JobEvent::Finished { summary, .. } => return Ok(summary),
+                JobEvent::Failed { error, .. } => return Err(error),
+                JobEvent::Progress { .. } => {}
+            }
+        }
+        Ok("Deleted".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn copy_or_move(
+    sources: Vec<String>,
+    dest_dir: String,
+    is_move: bool,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let undo_stack = Arc::clone(&state.undo_stack);
+    tauri::async_runtime::spawn_blocking(move || {
+        let srcs: Vec<PathBuf> = sources.into_iter().map(PathBuf::from).collect();
+        let (tx, rx) = create_job_channel();
+        let _handle = spawn_copy_or_move(
+            1,
+            srcs,
+            PathBuf::from(dest_dir),
+            is_move,
+            glidefiles_core::ConflictPolicy::KeepBoth,
+            tx,
+        );
+        while let Ok(ev) = rx.recv() {
+            match ev {
+                JobEvent::Finished { summary, undo, .. } => {
+                    if let Some(u) = undo {
+                        if let Ok(mut st) = undo_stack.lock() {
+                            st.push(u);
+                        }
+                    }
+                    return Ok(summary);
+                }
+                JobEvent::Failed { error, .. } => return Err(error),
+                JobEvent::Progress { .. } => {}
+            }
+        }
+        Ok("Done".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn extract_zip(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = PathBuf::from(&path);
+        let parent = p.parent().ok_or("No parent directory")?;
+        let stem = p
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "extracted".to_string());
+        let dest = parent.join(stem);
+        let (tx, rx) = create_job_channel();
+        let _handle = spawn_extract_zip(1, p, dest, tx);
+        while let Ok(ev) = rx.recv() {
+            match ev {
+                JobEvent::Finished { summary, .. } => return Ok(summary),
+                JobEvent::Failed { error, .. } => return Err(error),
+                JobEvent::Progress { .. } => {}
+            }
+        }
+        Ok("Extracted".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn undo_last(state: State<'_, AppState>) -> Result<String, String> {
+    let action = {
+        let mut stack = state.undo_stack.lock().map_err(|_| "Lock error")?;
+        stack.pop().ok_or("Nothing to undo")?
+    };
+    apply_undo(action).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_preview(path: String, is_dir: bool, size: u64, extension: String) -> Result<PreviewDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let pb = PathBuf::from(&path);
+        let name = pb
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.clone());
+        let kind = if is_dir {
+            EntryKind::Directory
+        } else if glidefiles_core::model::is_archive_ext(&extension) {
+            EntryKind::Archive
+        } else {
+            EntryKind::File
+        };
+        let entry = FileEntry {
+            name,
+            path: pb,
+            kind,
+            size,
+            modified_epoch_secs: None,
+            extension,
+            is_hidden: false,
+            archive_root: None,
+            archive_inner: None,
+        };
+        let content = load_preview(&entry);
+        Ok(match content {
+            glidefiles_core::PreviewContent::Text {
+                title,
+                body,
+                truncated,
+            } => PreviewDto::Text {
+                title,
+                body,
+                truncated,
+            },
+            glidefiles_core::PreviewContent::Image {
+                title,
+                path,
+                size_bytes,
+            } => {
+                use base64::Engine as _;
+                let data_url = std::fs::read(&path).ok().and_then(|bytes| {
+                    if bytes.len() > 8 * 1024 * 1024 {
+                        return None;
+                    }
+                    let ext = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("png")
+                        .to_ascii_lowercase();
+                    let mime = match ext.as_str() {
+                        "jpg" | "jpeg" => "image/jpeg",
+                        "webp" => "image/webp",
+                        "gif" => "image/gif",
+                        "bmp" => "image/bmp",
+                        "ico" => "image/x-icon",
+                        _ => "image/png",
+                    };
+                    Some(format!(
+                        "data:{mime};base64,{}",
+                        base64::engine::general_purpose::STANDARD.encode(bytes)
+                    ))
+                });
+                PreviewDto::Image {
+                    title,
+                    data_url,
+                    size_bytes,
+                }
+            }
+            glidefiles_core::PreviewContent::ArchiveList {
+                title,
+                items,
+                total_items,
+            } => PreviewDto::ArchiveList {
+                title,
+                items,
+                total_items,
+            },
+            glidefiles_core::PreviewContent::DirectoryInfo { title, child_count } => {
+                PreviewDto::DirectoryInfo { title, child_count }
+            }
+            glidefiles_core::PreviewContent::BinaryInfo {
+                title,
+                kind,
+                size_bytes,
+            } => PreviewDto::BinaryInfo {
+                title,
+                kind,
+                size_bytes,
+            },
+            glidefiles_core::PreviewContent::Error { title, message } => {
+                PreviewDto::Error { title, message }
+            }
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_config() -> Result<ConfigDto, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let cfg = AppConfig::load();
+        ConfigDto::from(&cfg)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn save_config(dto: ConfigDto) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cfg = AppConfig::load();
+        cfg.theme = match dto.theme.as_str() {
+            "obsidian" => ThemePreset::Obsidian,
+            "slate" => ThemePreset::SlateFrost,
+            "light" => ThemePreset::CleanLight,
+            _ => ThemePreset::MidnightMica,
+        };
+        cfg.accent_rgb = dto.accent_rgb;
+        cfg.show_hidden = dto.show_hidden;
+        cfg.dual_pane = dto.dual_pane;
+        cfg.show_preview_pane = dto.show_preview_pane;
+        cfg.view_mode = if dto.view_mode == "grid" {
+            ViewMode::Grid
+        } else {
+            ViewMode::Details
+        };
+        cfg.bookmarks = dto.bookmarks;
+        cfg.confirm_delete = dto.confirm_delete;
+        cfg.save();
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_config_path() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        AppConfig::config_path().map(|p| p.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+fn main() {
+    tauri::Builder::default()
+        .manage(AppState {
+            undo_stack: Arc::new(Mutex::new(Vec::new())),
+            thumbs: Arc::new(ThumbnailCache::new()),
+            window_state: WindowStateManager::new(),
+        })
+        .setup(|app| {
+            use tauri::Manager;
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_background_color(Some(tauri::window::Color(10, 10, 11, 255)));
+                let state = app.state::<AppState>();
+                state.window_state.restore(&win);
+                let _ = win.show();
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            use tauri::Manager;
+            if window.label() != "main" {
+                return;
+            }
+            let Some(app_state) = window.try_state::<AppState>() else {
+                return;
+            };
+            match event {
+                tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+                    if let Some(win) = window.app_handle().get_webview_window("main") {
+                        app_state.window_state.capture(&win);
+                    }
+                }
+                tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+                    if let Some(win) = window.app_handle().get_webview_window("main") {
+                        app_state.window_state.capture(&win);
+                    }
+                    app_state.window_state.flush();
+                }
+                _ => {}
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            bootstrap,
+            get_default_dir,
+            get_quick_access,
+            get_drives,
+            list_directory,
+            search_directory,
+            get_thumbnail,
+            open_entry,
+            reveal_in_explorer,
+            open_with_dialog,
+            open_terminal_here,
+            show_properties,
+            duplicate_entry,
+            create_folder,
+            rename_entry,
+            bulk_rename,
+            calculate_folder_size,
+            open_config_folder,
+            delete_entries,
+            copy_or_move,
+            extract_zip,
+            undo_last,
+            get_preview,
+            get_config,
+            save_config,
+            get_config_path,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running GlideFiles");
+}

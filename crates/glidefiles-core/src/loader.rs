@@ -113,13 +113,12 @@ fn read_fs_dir(path: &Path, cancel: &AtomicBool) -> anyhow::Result<Vec<FileEntry
         };
         let entry_path = dir_entry.path();
         let name = dir_entry.file_name().to_string_lossy().to_string();
-        let is_hidden = is_hidden_entry(&name, &entry_path);
-
         let file_type = dir_entry.file_type().ok();
         let is_symlink = file_type.map(|ft| ft.is_symlink()).unwrap_or(false);
         let is_dir = file_type.map(|ft| ft.is_dir()).unwrap_or(false);
 
         let meta = dir_entry.metadata().ok();
+        let is_hidden = is_hidden_entry(&name, &entry_path, is_symlink, meta.as_ref());
         let size = if is_dir {
             0
         } else {
@@ -167,18 +166,41 @@ fn read_fs_dir(path: &Path, cancel: &AtomicBool) -> anyhow::Result<Vec<FileEntry
 }
 
 #[cfg(windows)]
-fn is_hidden_entry(name: &str, path: &Path) -> bool {
+fn is_hidden_entry(
+    name: &str,
+    path: &Path,
+    is_symlink: bool,
+    meta: Option<&std::fs::Metadata>,
+) -> bool {
     use std::os::windows::fs::MetadataExt;
     if name.starts_with('.') {
         return true;
     }
     const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
-    std::fs::metadata(path)
-        .map(|m| (m.file_attributes() & FILE_ATTRIBUTE_HIDDEN) != 0)
+    const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+    const MASK: u32 = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+
+    // On Windows, legacy junctions (Application Data, Local Settings, NetHood, etc.)
+    // have HIDDEN/SYSTEM on the reparse point itself, so check symlink_metadata for links.
+    if !is_symlink {
+        if let Some(m) = meta {
+            if (m.file_attributes() & MASK) != 0 {
+                return true;
+            }
+            return false;
+        }
+    }
+    std::fs::symlink_metadata(path)
+        .map(|m| (m.file_attributes() & MASK) != 0)
         .unwrap_or(false)
 }
 
 #[cfg(not(windows))]
-fn is_hidden_entry(name: &str, _path: &Path) -> bool {
+fn is_hidden_entry(
+    name: &str,
+    _path: &Path,
+    _is_symlink: bool,
+    _meta: Option<&std::fs::Metadata>,
+) -> bool {
     name.starts_with('.')
 }

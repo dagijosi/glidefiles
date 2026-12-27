@@ -11,9 +11,12 @@ path = "src/main.rs"
 [dependencies]
 arboard = "3"
 crossbeam-channel = "0.5"
+dirs = "5"
 eframe = { version = "0.31", features = ["default_fonts", "glow"] }
 egui = "0.31"
 egui_extras = { version = "0.31", features = ["all_loaders"] }
 glidefiles-core = { path = "../glidefiles-core" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 open = "5"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

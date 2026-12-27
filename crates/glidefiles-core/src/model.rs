@@ -54,41 +54,94 @@ impl FileEntry {
         }
     }
 
-    pub fn human_size(&self) -> String {
+    pub fn human_size_with(&self, units: SizeUnits) -> String {
         if self.kind == EntryKind::Directory {
             return "—".to_string();
         }
-        format_bytes(self.size)
+        format_bytes_with(self.size, units)
+    }
+
+    pub fn human_size(&self) -> String {
+        self.human_size_with(SizeUnits::Binary)
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SizeUnits {
+    #[default]
+    Binary,
+    Decimal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DateFormat {
+    #[default]
+    Absolute,
+    Relative,
+}
+
 pub fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    if bytes < 1024 {
+    format_bytes_with(bytes, SizeUnits::Binary)
+}
+
+pub fn format_bytes_with(bytes: u64, units: SizeUnits) -> String {
+    let (base, labels): (f64, [&str; 5]) = match units {
+        SizeUnits::Binary => (1024.0, ["B", "KB", "MB", "GB", "TB"]),
+        SizeUnits::Decimal => (1000.0, ["B", "KB", "MB", "GB", "TB"]),
+    };
+    if (bytes as f64) < base {
         return format!("{} B", bytes);
     }
     let mut value = bytes as f64;
     let mut unit_idx = 0;
-    while value >= 1024.0 && unit_idx < UNITS.len() - 1 {
-        value /= 1024.0;
+    while value >= base && unit_idx < labels.len() - 1 {
+        value /= base;
         unit_idx += 1;
     }
     if value >= 100.0 {
-        format!("{:.0} {}", value, UNITS[unit_idx])
+        format!("{:.0} {}", value, labels[unit_idx])
     } else if value >= 10.0 {
-        format!("{:.1} {}", value, UNITS[unit_idx])
+        format!("{:.1} {}", value, labels[unit_idx])
     } else {
-        format!("{:.2} {}", value, UNITS[unit_idx])
+        format!("{:.2} {}", value, labels[unit_idx])
     }
 }
 
 pub fn format_timestamp(epoch_secs: Option<i64>) -> String {
+    format_timestamp_with(epoch_secs, DateFormat::Absolute)
+}
+
+pub fn format_timestamp_with(epoch_secs: Option<i64>, fmt: DateFormat) -> String {
     let Some(secs) = epoch_secs else {
         return "—".to_string();
     };
     let Some(dt) = chrono::DateTime::from_timestamp(secs, 0) else {
         return "—".to_string();
     };
+    if fmt == DateFormat::Relative {
+        let now = chrono::Utc::now().timestamp();
+        let diff = now.saturating_sub(secs);
+        if diff < 0 {
+            return "in future".to_string();
+        }
+        if diff < 60 {
+            return "just now".to_string();
+        }
+        if diff < 3600 {
+            return format!("{}m ago", diff / 60);
+        }
+        if diff < 86_400 {
+            return format!("{}h ago", diff / 3600);
+        }
+        if diff < 86_400 * 7 {
+            let days = diff / 86_400;
+            return if days == 1 {
+                "Yesterday".to_string()
+            } else {
+                format!("{days}d ago")
+            };
+        }
+    }
     let local: chrono::DateTime<chrono::Local> = dt.into();
     local.format("%Y-%m-%d  %H:%M").to_string()
 }
@@ -218,6 +271,68 @@ impl DriveInfo {
     }
 }
 
+/// Natural case-insensitive comparison (`file2.txt` < `file10.txt`).
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut ai = a.bytes().peekable();
+    let mut bi = b.bytes().peekable();
+
+    while let (Some(&ac), Some(&bc)) = (ai.peek(), bi.peek()) {
+        if ac.is_ascii_digit() && bc.is_ascii_digit() {
+            // Skip leading zeros for numeric value comparison while counting them as tie-breaker.
+            let mut a_zeros = 0usize;
+            while ai.peek() == Some(&b'0') {
+                ai.next();
+                a_zeros += 1;
+            }
+            let mut b_zeros = 0usize;
+            while bi.peek() == Some(&b'0') {
+                bi.next();
+                b_zeros += 1;
+            }
+
+            let mut a_digits = Vec::new();
+            while let Some(&d) = ai.peek() {
+                if d.is_ascii_digit() {
+                    a_digits.push(d);
+                    ai.next();
+                } else {
+                    break;
+                }
+            }
+            let mut b_digits = Vec::new();
+            while let Some(&d) = bi.peek() {
+                if d.is_ascii_digit() {
+                    b_digits.push(d);
+                    bi.next();
+                } else {
+                    break;
+                }
+            }
+
+            let len_ord = a_digits.len().cmp(&b_digits.len());
+            if len_ord != std::cmp::Ordering::Equal {
+                return len_ord;
+            }
+            let val_ord = a_digits.cmp(&b_digits);
+            if val_ord != std::cmp::Ordering::Equal {
+                return val_ord;
+            }
+            let z_ord = b_zeros.cmp(&a_zeros);
+            if z_ord != std::cmp::Ordering::Equal {
+                return z_ord;
+            }
+        } else {
+            let ord = ac.to_ascii_lowercase().cmp(&bc.to_ascii_lowercase());
+            if ord != std::cmp::Ordering::Equal {
+                return ord;
+            }
+            ai.next();
+            bi.next();
+        }
+    }
+    ai.count().cmp(&bi.count())
+}
+
 pub fn sort_entries(entries: &mut [FileEntry], column: SortColumn, direction: SortDirection) {
     entries.sort_by(|a, b| {
         // Folders always stay grouped at the top, just like File Explorer / RustyFiles.
@@ -226,13 +341,13 @@ pub fn sort_entries(entries: &mut [FileEntry], column: SortColumn, direction: So
             return dir_ord;
         }
         let ord = match column {
-            SortColumn::Name => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
+            SortColumn::Name => natural_cmp(&a.name, &b.name),
             SortColumn::Size => a.size.cmp(&b.size),
             SortColumn::Type => a
                 .extension
                 .to_ascii_lowercase()
                 .cmp(&b.extension.to_ascii_lowercase())
-                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase())),
+                .then_with(|| natural_cmp(&a.name, &b.name)),
             SortColumn::Modified => a
                 .modified_epoch_secs
                 .unwrap_or(0)

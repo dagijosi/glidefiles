@@ -122,3 +122,51 @@ fn test_zip_archive_browsing() {
     assert_eq!(sub.len(), 1);
     assert_eq!(sub[0].name, "nested.md");
 }
+
+#[test]
+fn test_validate_entry_name() {
+    use glidefiles_core::fs_ops::validate_entry_name;
+
+    assert_eq!(validate_entry_name("notes.txt").unwrap(), "notes.txt");
+    assert_eq!(validate_entry_name("  report  ").unwrap(), "report");
+    assert!(validate_entry_name("").is_err());
+    assert!(validate_entry_name("..").is_err());
+    assert!(validate_entry_name("a/b").is_err());
+    assert!(validate_entry_name("a\\b").is_err());
+    assert!(validate_entry_name("C:\\Windows").is_err());
+    assert!(validate_entry_name("CON").is_err());
+    assert!(validate_entry_name("nul.txt").is_err());
+    assert!(validate_entry_name("bad.").is_err());
+}
+
+#[test]
+fn test_natural_sort_and_bulk_rename() {
+    use glidefiles_core::compute_bulk_rename_name;
+
+    let mut entries = vec![
+        dummy_entry("file10.txt", false, 1, "txt"),
+        dummy_entry("file2.txt", false, 1, "txt"),
+        dummy_entry("file1.txt", false, 1, "txt"),
+    ];
+    sort_entries(&mut entries, SortColumn::Name, SortDirection::Ascending);
+    assert_eq!(entries[0].name, "file1.txt");
+    assert_eq!(entries[1].name, "file2.txt");
+    assert_eq!(entries[2].name, "file10.txt");
+
+    assert_eq!(
+        compute_bulk_rename_name("photo_raw.png", false, "_raw", "", "trip_", "", Some(3)),
+        "trip_photo_03.png"
+    );
+    assert_eq!(
+        compute_bulk_rename_name("docs", true, "docs", "notes", "my_", "_v2", None),
+        "my_notes_v2"
+    );
+}
+
+#[test]
+fn test_size_units_decimal_vs_binary() {
+    use glidefiles_core::model::{format_bytes_with, SizeUnits};
+
+    assert_eq!(format_bytes_with(1000, SizeUnits::Decimal), "1.00 KB");
+    assert_eq!(format_bytes_with(1000, SizeUnits::Binary), "1000 B");
+}

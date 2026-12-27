@@ -70,6 +70,75 @@ pub fn create_job_channel() -> (Sender<JobEvent>, Receiver<JobEvent>) {
     unbounded()
 }
 
+/// Validates a single folder or file name (no separators, traversal, NUL, or reserved Windows names).
+pub fn validate_entry_name(name: &str) -> Result<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("Name cannot be empty");
+    }
+    if trimmed == "." || trimmed == ".." {
+        anyhow::bail!("Name cannot be '.' or '..'");
+    }
+    if trimmed.ends_with('.') || trimmed.ends_with(' ') {
+        anyhow::bail!("Name cannot end with a dot or space");
+    }
+    if trimmed
+        .chars()
+        .any(|c| matches!(c, '/' | '\\' | '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+    {
+        anyhow::bail!("Name contains invalid characters");
+    }
+    let stem = trimmed
+        .split('.')
+        .next()
+        .unwrap_or(trimmed)
+        .to_ascii_uppercase();
+    let is_reserved = matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_reserved {
+        anyhow::bail!("'{}' is a reserved system name", stem);
+    }
+    Ok(trimmed.to_string())
+}
+
+fn is_same_or_inside(src: &Path, dst: &Path) -> bool {
+    let src_canon = std::fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
+    let dst_parent = dst.parent().unwrap_or(dst);
+    let dst_canon = std::fs::canonicalize(dst_parent)
+        .map(|p| {
+            if let Some(name) = dst.file_name() {
+                p.join(name)
+            } else {
+                p
+            }
+        })
+        .unwrap_or_else(|_| dst.to_path_buf());
+    dst_canon == src_canon || dst_canon.starts_with(&src_canon)
+}
+
 pub fn unique_dest_path(dest_dir: &Path, file_name: &str) -> PathBuf {
     let candidate = dest_dir.join(file_name);
     if !candidate.exists() {
@@ -157,7 +226,7 @@ pub fn spawn_copy_or_move(
                     });
 
                     if is_move {
-                        move_item(src, dst)?;
+                        move_item(src, dst, &cancel)?;
                     } else {
                         copy_item(src, dst, &cancel)?;
                     }
@@ -252,10 +321,23 @@ pub fn spawn_delete(
                     current_item: item_name,
                 });
                 let res = if permanent {
-                    if path.is_dir() {
-                        std::fs::remove_dir_all(path)
-                    } else {
-                        std::fs::remove_file(path)
+                    let meta = std::fs::symlink_metadata(path);
+                    match meta {
+                        Ok(m) if m.file_type().is_symlink() => {
+                            // Remove the symlink/junction itself without recursing into target.
+                            #[cfg(windows)]
+                            {
+                                std::fs::remove_dir(path)
+                                    .or_else(|_| std::fs::remove_file(path))
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                std::fs::remove_file(path)
+                            }
+                        }
+                        Ok(m) if m.file_type().is_dir() => std::fs::remove_dir_all(path),
+                        Ok(_) => std::fs::remove_file(path),
+                        Err(e) => Err(e),
                     }
                     .map_err(|e| anyhow::anyhow!(e))
                 } else {
@@ -346,6 +428,114 @@ pub fn spawn_extract_zip(
     handle
 }
 
+/// Computes a single transformed filename for bulk rename (preserving extension).
+pub fn compute_bulk_rename_name(
+    original: &str,
+    is_dir: bool,
+    find: &str,
+    replace: &str,
+    prefix: &str,
+    suffix: &str,
+    number_index: Option<usize>,
+) -> String {
+    let (stem, ext) = if is_dir {
+        (original, "")
+    } else if let Some(dot) = original.rfind('.') {
+        if dot > 0 {
+            (&original[..dot], &original[dot..])
+        } else {
+            (original, "")
+        }
+    } else {
+        (original, "")
+    };
+
+    let replaced = if find.is_empty() {
+        stem.to_string()
+    } else {
+        stem.replace(find, replace)
+    };
+
+    if let Some(idx) = number_index {
+        format!("{prefix}{replaced}{suffix}_{idx:02}{ext}")
+    } else {
+        format!("{prefix}{replaced}{suffix}{ext}")
+    }
+}
+
+/// On-demand cancellable folder size calculation (never runs automatically during browsing).
+pub fn spawn_folder_size(id: u64, dir: PathBuf, tx: Sender<JobEvent>) -> JobHandle {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let label = format!(
+        "Sizing {}",
+        dir.file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| dir.to_string_lossy().to_string())
+    );
+    let handle = JobHandle {
+        id,
+        label: label.clone(),
+        cancel: cancel.clone(),
+    };
+
+    std::thread::Builder::new()
+        .name(format!("glide-size-{id}"))
+        .spawn(move || {
+            let mut total_bytes: u64 = 0;
+            let mut file_count: usize = 0;
+            let mut dir_count: usize = 0;
+
+            for item in WalkDir::new(&dir).min_depth(1).follow_links(false) {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = tx.send(JobEvent::Failed {
+                        id,
+                        label,
+                        error: "Cancelled".to_string(),
+                    });
+                    return;
+                }
+                let Ok(entry) = item else {
+                    continue;
+                };
+                if entry.file_type().is_dir() {
+                    dir_count += 1;
+                } else if entry.file_type().is_file() {
+                    file_count += 1;
+                    if let Ok(m) = entry.metadata() {
+                        total_bytes = total_bytes.saturating_add(m.len());
+                    }
+                    if file_count % 500 == 0 {
+                        let _ = tx.send(JobEvent::Progress {
+                            id,
+                            label: label.clone(),
+                            done: file_count,
+                            total: file_count + 500,
+                            current_item: crate::model::format_bytes(total_bytes),
+                        });
+                    }
+                }
+            }
+
+            let _ = tx.send(JobEvent::Finished {
+                id,
+                label,
+                summary: format!(
+                    "{}: {} ({} files, {} folders)",
+                    dir.file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "Folder".to_string()),
+                    crate::model::format_bytes(total_bytes),
+                    file_count,
+                    dir_count
+                ),
+                undo: None,
+            });
+        })
+        .ok();
+
+    handle
+}
+
 pub fn apply_undo(action: UndoAction) -> Result<String> {
     match action {
         UndoAction::Rename { from, to } => {
@@ -359,8 +549,9 @@ pub fn apply_undo(action: UndoAction) -> Result<String> {
             Ok("Removed newly created folder".to_string())
         }
         UndoAction::Move { pairs } => {
+            let never = AtomicBool::new(false);
             for (src, dst) in &pairs {
-                move_item(dst, src)?;
+                move_item(dst, src, &never)?;
             }
             Ok(format!("Moved {} item(s) back", pairs.len()))
         }
@@ -374,15 +565,22 @@ pub fn apply_undo(action: UndoAction) -> Result<String> {
 }
 
 fn copy_item(src: &Path, dst: &Path, cancel: &AtomicBool) -> Result<()> {
-    if src.is_dir() {
+    let meta = std::fs::symlink_metadata(src)?;
+    if meta.file_type().is_dir() {
+        if is_same_or_inside(src, dst) {
+            anyhow::bail!("Cannot copy or move a folder into itself");
+        }
         std::fs::create_dir_all(dst)?;
-        for entry in WalkDir::new(src).min_depth(1) {
+        for entry in WalkDir::new(src).min_depth(1).follow_links(false) {
             if cancel.load(Ordering::Relaxed) {
                 anyhow::bail!("Cancelled");
             }
             let entry = entry?;
             let rel = entry.path().strip_prefix(src)?;
             let target = dst.join(rel);
+            if entry.file_type().is_symlink() {
+                continue;
+            }
             if entry.file_type().is_dir() {
                 std::fs::create_dir_all(&target)?;
             } else {
@@ -401,14 +599,26 @@ fn copy_item(src: &Path, dst: &Path, cancel: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
-fn move_item(src: &Path, dst: &Path) -> Result<()> {
+fn move_item(src: &Path, dst: &Path, cancel: &AtomicBool) -> Result<()> {
+    let meta = std::fs::symlink_metadata(src)?;
+    if meta.file_type().is_dir() && is_same_or_inside(src, dst) {
+        anyhow::bail!("Cannot move a folder into itself");
+    }
     if std::fs::rename(src, dst).is_ok() {
         return Ok(());
     }
-    // Cross-device fallback: copy then delete.
-    let never = AtomicBool::new(false);
-    copy_item(src, dst, &never)?;
-    if src.is_dir() {
+    // Cross-device fallback: cancellable copy then remove source.
+    copy_item(src, dst, cancel)?;
+    if meta.file_type().is_symlink() {
+        #[cfg(windows)]
+        {
+            std::fs::remove_dir(src).or_else(|_| std::fs::remove_file(src))?;
+        }
+        #[cfg(not(windows))]
+        {
+            std::fs::remove_file(src)?;
+        }
+    } else if meta.file_type().is_dir() {
         std::fs::remove_dir_all(src)?;
     } else {
         std::fs::remove_file(src)?;

@@ -7,9 +7,14 @@ pub mod preview;
 pub mod search;
 pub mod system;
 
-pub use config::{AppConfig, ThemePreset, ViewMode};
-pub use fs_ops::{ConflictPolicy, JobEvent, JobHandle, JobKind, UndoAction};
+pub use config::{AppConfig, DensityPreset, StartupBehavior, ThemePreset, ViewMode};
+pub use fs_ops::{
+    compute_bulk_rename_name, spawn_folder_size, validate_entry_name, ConflictPolicy, JobEvent,
+    JobHandle, JobKind, UndoAction,
+};
 pub use loader::{FolderLoadEvent, FolderLoader};
-pub use model::{DriveInfo, EntryKind, FileEntry, Location, SortColumn, SortDirection};
+pub use model::{
+    DateFormat, DriveInfo, EntryKind, FileEntry, Location, SizeUnits, SortColumn, SortDirection,
+};
 pub use preview::{PreviewContent, PreviewLoader};
 pub use search::{SearchEvent, SearchEngine};
