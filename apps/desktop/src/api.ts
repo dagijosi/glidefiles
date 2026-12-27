@@ -63,6 +63,8 @@ export const api = {
     invoke<boolean>('set_default_explorer', { enabled }),
   createShortcuts: (desktop: boolean, startMenu: boolean) =>
     invoke<ShortcutResult>('create_shortcuts', { desktop, startMenu }),
+  setAppIcon: (pngBase64: string, updateShortcuts: boolean) =>
+    invoke<void>('set_app_icon', { pngBase64, updateShortcuts }),
   checkForUpdates: () => invoke<UpdateReleaseInfo>('check_for_updates'),
   startOrResumeUpdate: (release?: UpdateReleaseInfo | null) =>
     invoke<void>('start_or_resume_update', { release: release ?? null }),

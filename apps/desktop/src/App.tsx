@@ -41,6 +41,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from './api';
+import { syncDynamicAppIcon } from './appIcon';
 import { FileIcon } from './components/FileIcon';
 import { DefaultExplorerBanner } from './components/DefaultExplorerBanner';
 import { FilePaneView } from './components/FilePaneView';
@@ -318,6 +319,16 @@ export default function App() {
     setPrefs(next);
     savePreferences(next);
   }, []);
+
+  const iconSyncedOnceRef = useRef(false);
+  useEffect(() => {
+    const updateShortcuts = iconSyncedOnceRef.current;
+    const timer = window.setTimeout(() => {
+      syncDynamicAppIcon(prefs.folderStyle, prefs.folderTint, updateShortcuts).catch(() => {});
+      iconSyncedOnceRef.current = true;
+    }, updateShortcuts ? 140 : 400);
+    return () => window.clearTimeout(timer);
+  }, [prefs.folderStyle, prefs.folderTint]);
 
   useEffect(() => {
     let dismissed = false;

@@ -983,6 +983,23 @@ async fn create_shortcuts(desktop: bool, start_menu: bool) -> Result<ShortcutRes
 }
 
 #[tauri::command]
+async fn set_app_icon(
+    app: tauri::AppHandle,
+    png_base64: String,
+    update_shortcuts: bool,
+) -> Result<(), String> {
+    use tauri::Manager;
+    let win = app
+        .get_webview_window("main")
+        .ok_or("Main window not found")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        system_integration::apply_dynamic_app_icon(&win, &png_base64, update_shortcuts)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateReleaseInfo, String> {
     let updater = state.updater.clone();
     tauri::async_runtime::spawn_blocking(move || updater.check_for_updates())
@@ -1095,6 +1112,7 @@ fn main() {
             get_system_integration_status,
             set_default_explorer,
             create_shortcuts,
+            set_app_icon,
             check_for_updates,
             start_or_resume_update,
             pause_update,

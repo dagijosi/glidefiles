@@ -298,6 +298,11 @@ fn create_shortcuts_impl(desktop: bool, start_menu: bool) -> Result<ShortcutResu
 
     let esc = |s: &str| s.replace('\'', "''");
 
+    let icon_loc = custom_icon_path()
+        .filter(|p| p.exists())
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| exe_str.clone());
+
     let mut script = String::from("$ws = New-Object -ComObject WScript.Shell; ");
     let mut desktop_created = false;
     let mut start_menu_created = false;
@@ -310,7 +315,7 @@ fn create_shortcuts_impl(desktop: bool, start_menu: bool) -> Result<ShortcutResu
                 esc(&lnk_str),
                 esc(&exe_str),
                 esc(&work_dir),
-                esc(&exe_str)
+                esc(&icon_loc)
             ));
             desktop_created = true;
         }
@@ -327,7 +332,7 @@ fn create_shortcuts_impl(desktop: bool, start_menu: bool) -> Result<ShortcutResu
                 esc(&lnk_str),
                 esc(&exe_str),
                 esc(&work_dir),
-                esc(&exe_str)
+                esc(&icon_loc)
             ));
             start_menu_created = true;
         }
@@ -362,3 +367,151 @@ fn create_shortcuts_impl(desktop: bool, start_menu: bool) -> Result<ShortcutResu
 fn create_shortcuts_impl(_desktop: bool, _start_menu: bool) -> Result<ShortcutResult, String> {
     Err("Windows shortcuts can only be created on Windows.".to_string())
 }
+
+fn custom_icon_path() -> Option<PathBuf> {
+    dirs::data_local_dir()
+        .or_else(dirs::cache_dir)
+        .map(|b| b.join("GlideFiles").join("icons").join("app-icon.ico"))
+}
+
+/// Builds a multi-resolution PNG-compressed Windows `.ico` byte buffer from an RGBA image.
+fn build_multi_size_ico(img: &image::DynamicImage) -> Result<Vec<u8>, String> {
+    use std::io::Cursor;
+    let sizes: &[u32] = &[16, 24, 32, 48, 64, 128, 256];
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::with_capacity(sizes.len());
+
+    for &sz in sizes {
+        let resized = img.resize_exact(sz, sz, image::imageops::FilterType::Lanczos3);
+        let mut buf = Cursor::new(Vec::new());
+        resized
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .map_err(|e| format!("Failed to encode {sz}px icon PNG: {e}"))?;
+        frames.push((sz, buf.into_inner()));
+    }
+
+    let mut out = Vec::new();
+    // ICONDIR header (6 bytes)
+    out.extend_from_slice(&0u16.to_le_bytes()); // reserved
+    out.extend_from_slice(&1u16.to_le_bytes()); // type: 1 = icon
+    out.extend_from_slice(&(frames.len() as u16).to_le_bytes());
+
+    let mut offset = 6u32 + (frames.len() as u32) * 16u32;
+    for (sz, bytes) in &frames {
+        let dim = if *sz >= 256 { 0u8 } else { *sz as u8 };
+        let len = bytes.len() as u32;
+        out.push(dim); // width
+        out.push(dim); // height
+        out.push(0);   // color count
+        out.push(0);   // reserved
+        out.extend_from_slice(&1u16.to_le_bytes()); // planes
+        out.extend_from_slice(&32u16.to_le_bytes()); // bits per pixel
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&offset.to_le_bytes());
+        offset += len;
+    }
+
+    for (_, bytes) in frames {
+        out.extend_from_slice(&bytes);
+    }
+
+    Ok(out)
+}
+
+/// Applies a dynamic transparent folder icon rendered by the frontend:
+/// 1) Updates the live window/taskbar icon immediately.
+/// 2) Saves a multi-size Windows `.ico` and updates any existing shortcuts & explorer registry icon.
+pub fn apply_dynamic_app_icon(
+    win: &tauri::WebviewWindow,
+    png_base64: &str,
+    update_shortcuts: bool,
+) -> Result<(), String> {
+    use base64::Engine as _;
+
+    let stripped = png_base64
+        .strip_prefix("data:image/png;base64,")
+        .unwrap_or(png_base64);
+    let png_bytes = base64::engine::general_purpose::STANDARD
+        .decode(stripped)
+        .map_err(|e| format!("Invalid icon base64: {e}"))?;
+
+    let img = image::load_from_memory_with_format(&png_bytes, image::ImageFormat::Png)
+        .map_err(|e| format!("Invalid icon PNG: {e}"))?;
+
+    // 1) Update live window/taskbar icon immediately
+    let rgba_img = img.to_rgba8();
+    let (w, h) = rgba_img.dimensions();
+    let tauri_icon = tauri::image::Image::new_owned(rgba_img.into_raw(), w, h);
+    let _ = win.set_icon(tauri_icon);
+
+    // 2) Persist multi-size .ico on disk and refresh shortcuts / registry icon
+    if let Some(ico_path) = custom_icon_path() {
+        if let Some(parent) = ico_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let ico_bytes = build_multi_size_ico(&img)?;
+        std::fs::write(&ico_path, ico_bytes)
+            .map_err(|e| format!("Failed to save custom app icon: {e}"))?;
+
+        if update_shortcuts {
+            refresh_shortcut_icons(&ico_path);
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(windows)]
+fn refresh_shortcut_icons(ico_path: &std::path::Path) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let ico_str = ico_path.to_string_lossy().to_string();
+
+    // Update default folder explorer registry icon if enabled
+    if is_default_explorer_impl() {
+        let _ = set_reg_sz(
+            &format!(r"Software\Classes\Directory\shell\{VERB_KEY}"),
+            Some("Icon"),
+            &ico_str,
+        );
+        let _ = set_reg_sz(
+            &format!(r"Software\Classes\Directory\Background\shell\{VERB_KEY}"),
+            Some("Icon"),
+            &ico_str,
+        );
+    }
+
+    // Update existing Desktop & Start Menu shortcuts only (never creates new ones unprompted)
+    let esc = |s: &str| s.replace('\'', "''");
+    let mut script = String::new();
+    for maybe_lnk in [desktop_shortcut_path(), start_menu_shortcut_path()] {
+        if let Some(lnk) = maybe_lnk {
+            if lnk.exists() {
+                let lnk_str = lnk.to_string_lossy().to_string();
+                script.push_str(&format!(
+                    "$s = $ws.CreateShortcut('{}'); $s.IconLocation = '{},0'; $s.Save(); ",
+                    esc(&lnk_str),
+                    esc(&ico_str)
+                ));
+            }
+        }
+    }
+
+    if !script.is_empty() {
+        let full = format!("$ws = New-Object -ComObject WScript.Shell; {script}");
+        let _ = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                &full,
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+}
+
+#[cfg(not(windows))]
+fn refresh_shortcut_icons(_ico_path: &std::path::Path) {}
