@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Keyboard, LayoutGrid, Palette as PaletteIcon, Search, SlidersHorizontal, Trash2, X } from 'lucide-react';
+import { Check, Copy, Download, Keyboard, LayoutGrid, Palette as PaletteIcon, Search, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import type { AppConfig, PreviewContent, ThemeId } from '../types';
 import {
   DEFAULT_PREFS,
@@ -20,6 +20,7 @@ import { ACCENT_SWATCHES, computeBulkRenameName, THEME_PRESETS } from '../utils'
 import { api } from '../api';
 import { FolderGlyph } from './FileIcon';
 import { PreviewPane } from './PreviewPane';
+import { SystemIntegrationSection, UpdatesSettingsTab } from './UpdatesAndSystemPanel';
 
 export interface CommandEntry {
   id: string;
@@ -249,7 +250,7 @@ export function CommandPaletteModal({
   );
 }
 
-type SettingsTab = 'appearance' | 'layout' | 'behavior' | 'shortcuts';
+type SettingsTab = 'appearance' | 'layout' | 'behavior' | 'updates' | 'shortcuts';
 
 const SHORTCUT_LIST: Array<{ label: string; keys: string[] }> = [
   { label: 'Command palette', keys: ['Ctrl', 'Shift', 'P'] },
@@ -295,6 +296,7 @@ export function SettingsModal({
     { id: 'appearance', label: 'Appearance', icon: <PaletteIcon size={14} strokeWidth={1.6} /> },
     { id: 'layout', label: 'Layout', icon: <LayoutGrid size={14} strokeWidth={1.6} /> },
     { id: 'behavior', label: 'Behavior', icon: <SlidersHorizontal size={14} strokeWidth={1.6} /> },
+    { id: 'updates', label: 'Updates', icon: <Download size={14} strokeWidth={1.6} /> },
     { id: 'shortcuts', label: 'Shortcuts', icon: <Keyboard size={14} strokeWidth={1.6} /> },
   ];
 
@@ -999,6 +1001,8 @@ export function SettingsModal({
                   />
                 </SettingsSection>
 
+                <SystemIntegrationSection />
+
                 {configPath && (
                   <SettingsSection title="Configuration">
                     <div
@@ -1060,6 +1064,8 @@ export function SettingsModal({
                 </div>
               </>
             )}
+
+            {tab === 'updates' && <UpdatesSettingsTab />}
 
             {tab === 'shortcuts' && (
               <div className="flex flex-col gap-[6px]">

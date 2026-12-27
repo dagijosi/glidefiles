@@ -61,16 +61,29 @@ jobs:
           workspaces: apps/desktop/src-tauri
       - name: Install frontend dependencies
         run: pnpm --dir apps/desktop install --frozen-lockfile
-      - name: Typecheck, build React UI, and compile Tauri release exe
-        run: pnpm --dir apps/desktop tauri build --no-bundle
-      - name: Package GlideFiles.exe + SHA-256
+      - name: Typecheck, build React UI, and compile Tauri release installer
+        run: pnpm --dir apps/desktop tauri build --bundles nsis
+      - name: Package GlideFiles Setup installer + portable exe + SHA-256
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release-pkg | Out-Null
+          $nsisExe = Get-ChildItem "apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $nsisExe) { throw "NSIS setup installer was not produced." }
+          Copy-Item $nsisExe.FullName release-pkg/GlideFiles-Setup.exe
           Copy-Item apps/desktop/src-tauri/target/release/glidefiles-desktop.exe release-pkg/GlideFiles.exe
-          Compress-Archive -Path release-pkg/GlideFiles.exe -DestinationPath glidefiles-windows-x64.zip -Force
-          $hash = (Get-FileHash glidefiles-windows-x64.zip -Algorithm SHA256).Hash
-          "$hash  glidefiles-windows-x64.zip" | Out-File -Encoding ascii glidefiles-windows-x64.zip.sha256
+
+          $setupHash = (Get-FileHash release-pkg/GlideFiles-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          "$setupHash  GlideFiles-Setup.exe" | Out-File -Encoding ascii release-pkg/GlideFiles-Setup.exe.sha256
+
+          $exeHash = (Get-FileHash release-pkg/GlideFiles.exe -Algorithm SHA256).Hash.ToLower()
+          "$exeHash  GlideFiles.exe" | Out-File -Encoding ascii release-pkg/GlideFiles.exe.sha256
+
+          Copy-Item release-pkg/GlideFiles-Setup.exe ./GlideFiles-Setup.exe -Force
+          Copy-Item release-pkg/GlideFiles-Setup.exe.sha256 ./GlideFiles-Setup.exe.sha256 -Force
+
+          Compress-Archive -Path release-pkg/GlideFiles-Setup.exe,release-pkg/GlideFiles-Setup.exe.sha256,release-pkg/GlideFiles.exe,release-pkg/GlideFiles.exe.sha256 -DestinationPath glidefiles-windows-x64.zip -Force
+          $zipHash = (Get-FileHash glidefiles-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
+          "$zipHash  glidefiles-windows-x64.zip" | Out-File -Encoding ascii glidefiles-windows-x64.zip.sha256
       - name: Upload Windows artifact (latest only)
         uses: actions/upload-artifact@v4
         with:
@@ -78,6 +91,8 @@ jobs:
           retention-days: 3
           overwrite: true
           path: |
+            GlideFiles-Setup.exe
+            GlideFiles-Setup.exe.sha256
             glidefiles-windows-x64.zip
             glidefiles-windows-x64.zip.sha256
       - name: Attach to GitHub Release (on tags)
@@ -85,5 +100,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
+            GlideFiles-Setup.exe
+            GlideFiles-Setup.exe.sha256
             glidefiles-windows-x64.zip
             glidefiles-windows-x64.zip.sha256

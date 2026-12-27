@@ -92,3 +92,56 @@ export interface ContextMenuState {
   entry: FileEntry;
   pane: 'left' | 'right';
 }
+
+export interface SystemIntegrationStatus {
+  is_default_explorer: boolean;
+  exe_path: string;
+  is_installed: boolean;
+  has_desktop_shortcut: boolean;
+  has_start_menu_shortcut: boolean;
+  supported: boolean;
+}
+
+export interface ShortcutResult {
+  desktop_created: boolean;
+  start_menu_created: boolean;
+  message: string;
+}
+
+export interface UpdateReleaseInfo {
+  version: string;
+  current_version: string;
+  has_update: boolean;
+  asset_name: string;
+  download_url: string;
+  sha256_url: string | null;
+  total_bytes: number;
+  release_notes: string;
+  html_url: string;
+  is_installer: boolean;
+}
+
+export type UpdateStateKind =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'up_to_date'
+  | 'downloading'
+  | 'paused'
+  | 'verifying'
+  | 'ready'
+  | 'error';
+
+export interface UpdateStatusSnapshot {
+  state: UpdateStateKind;
+  downloaded_bytes: number;
+  total_bytes: number;
+  speed_bps: number;
+  version: string | null;
+  asset_name: string | null;
+  message: string | null;
+  error: string | null;
+  installer_path: string | null;
+  has_partial: boolean;
+  is_installer: boolean;
+}

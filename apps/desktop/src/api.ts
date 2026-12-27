@@ -6,8 +6,12 @@ import type {
   DriveInfo,
   PreviewContent,
   QuickAccessItem,
+  ShortcutResult,
   SortColumn,
   SortDirection,
+  SystemIntegrationStatus,
+  UpdateReleaseInfo,
+  UpdateStatusSnapshot,
 } from './types';
 
 export const api = {
@@ -52,6 +56,20 @@ export const api = {
   getConfig: () => invoke<AppConfig>('get_config'),
   saveConfig: (dto: AppConfig) => invoke<void>('save_config', { dto }),
   getConfigPath: () => invoke<string | null>('get_config_path'),
+  getAppVersion: () => invoke<string>('get_app_version'),
+  getSystemIntegrationStatus: () =>
+    invoke<SystemIntegrationStatus>('get_system_integration_status'),
+  setDefaultExplorer: (enabled: boolean) =>
+    invoke<boolean>('set_default_explorer', { enabled }),
+  createShortcuts: (desktop: boolean, startMenu: boolean) =>
+    invoke<ShortcutResult>('create_shortcuts', { desktop, startMenu }),
+  checkForUpdates: () => invoke<UpdateReleaseInfo>('check_for_updates'),
+  startOrResumeUpdate: (release?: UpdateReleaseInfo | null) =>
+    invoke<void>('start_or_resume_update', { release: release ?? null }),
+  pauseUpdate: () => invoke<void>('pause_update'),
+  cancelUpdate: () => invoke<void>('cancel_update'),
+  getUpdateStatus: () => invoke<UpdateStatusSnapshot>('get_update_status'),
+  launchUpdateInstaller: () => invoke<void>('launch_update_installer'),
 };
 
 // Client-side thumbnail cache + limited concurrency queue so opening large folders never stalls.

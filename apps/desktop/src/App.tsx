@@ -42,6 +42,7 @@ import {
 } from 'lucide-react';
 import { api } from './api';
 import { FileIcon } from './components/FileIcon';
+import { DefaultExplorerBanner } from './components/DefaultExplorerBanner';
 import { FilePaneView } from './components/FilePaneView';
 import {
   BulkRenameModal,
@@ -300,6 +301,7 @@ export default function App() {
     targetLabel: string | null;
   } | null>(null);
   const [toast, setToast] = useState<{ message: string; isError: boolean } | null>(null);
+  const [showDefaultPrompt, setShowDefaultPrompt] = useState(false);
   const toastTimer = useRef<number | null>(null);
   const bootstrappedRef = useRef(false);
   const rightLoadedRef = useRef(false);
@@ -315,6 +317,27 @@ export default function App() {
   const updatePrefs = useCallback((next: UiPreferences) => {
     setPrefs(next);
     savePreferences(next);
+  }, []);
+
+  useEffect(() => {
+    let dismissed = false;
+    try {
+      dismissed = localStorage.getItem('glidefiles.dismissDefaultPrompt.v1') === '1';
+    } catch {
+      dismissed = true;
+    }
+    if (dismissed) return;
+    const timer = window.setTimeout(() => {
+      api
+        .getSystemIntegrationStatus()
+        .then((st) => {
+          if (st.supported && !st.is_default_explorer) {
+            setShowDefaultPrompt(true);
+          }
+        })
+        .catch(() => {});
+    }, 1500);
+    return () => window.clearTimeout(timer);
   }, []);
 
   useEffect(() => {
@@ -2695,6 +2718,25 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* First-run prompt to set GlideFiles as default folder explorer */}
+      {showDefaultPrompt && (
+        <DefaultExplorerBanner
+          onSetDefault={() => {
+            setShowDefaultPrompt(false);
+            showToast('GlideFiles is now your default folder explorer.');
+          }}
+          onDismiss={() => setShowDefaultPrompt(false)}
+          onDontAskAgain={() => {
+            setShowDefaultPrompt(false);
+            try {
+              localStorage.setItem('glidefiles.dismissDefaultPrompt.v1', '1');
+            } catch {
+              // ignore
+            }
+          }}
+        />
       )}
 
       {/* Floating toast */}

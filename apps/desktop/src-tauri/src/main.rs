@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod system_integration;
 mod thumbnails;
+mod updater;
 mod window_state;
 
 use glidefiles_core::archive::list_zip_dir;
@@ -17,14 +19,17 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, UNIX_EPOCH};
+use system_integration::{ShortcutResult, SystemIntegrationStatus};
 use tauri::State;
 use thumbnails::ThumbnailCache;
+use updater::{UpdateReleaseInfo, UpdateStatusSnapshot, UpdaterManager};
 use window_state::WindowStateManager;
 
 struct AppState {
     undo_stack: Arc<Mutex<Vec<UndoAction>>>,
     thumbs: Arc<ThumbnailCache>,
     window_state: WindowStateManager,
+    updater: UpdaterManager,
 }
 
 #[derive(Serialize)]
@@ -174,7 +179,7 @@ async fn bootstrap() -> Result<BootstrapResponse, String> {
         let cfg = AppConfig::load();
         let config_dto = ConfigDto::from(&cfg);
         let config_path = AppConfig::config_path().map(|p| p.to_string_lossy().to_string());
-        let start_dir_pb = default_start_dir();
+        let start_dir_pb = system_integration::startup_folder_arg().unwrap_or_else(default_start_dir);
         let start_dir = start_dir_pb.to_string_lossy().to_string();
         let quick_access = quick_access_items()
             .into_iter()
@@ -949,12 +954,82 @@ async fn get_config_path() -> Result<Option<String>, String> {
     .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+async fn get_system_integration_status() -> Result<SystemIntegrationStatus, String> {
+    tauri::async_runtime::spawn_blocking(system_integration::get_status)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn set_default_explorer(enabled: bool) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || system_integration::set_default_explorer(enabled))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn create_shortcuts(desktop: bool, start_menu: bool) -> Result<ShortcutResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        system_integration::create_shortcuts(desktop, start_menu)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateReleaseInfo, String> {
+    let updater = state.updater.clone();
+    tauri::async_runtime::spawn_blocking(move || updater.check_for_updates())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn start_or_resume_update(
+    release: Option<UpdateReleaseInfo>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.updater.start_or_resume(release)
+}
+
+#[tauri::command]
+fn pause_update(state: State<'_, AppState>) {
+    state.updater.pause();
+}
+
+#[tauri::command]
+fn cancel_update(state: State<'_, AppState>) {
+    state.updater.cancel_and_clear();
+}
+
+#[tauri::command]
+fn get_update_status(state: State<'_, AppState>) -> UpdateStatusSnapshot {
+    state.updater.get_status()
+}
+
+#[tauri::command]
+fn launch_update_installer(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.updater.launch_installer()?;
+    app.exit(0);
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(AppState {
             undo_stack: Arc::new(Mutex::new(Vec::new())),
             thumbs: Arc::new(ThumbnailCache::new()),
             window_state: WindowStateManager::new(),
+            updater: UpdaterManager::new(),
         })
         .setup(|app| {
             use tauri::Manager;
@@ -1016,6 +1091,16 @@ fn main() {
             get_config,
             save_config,
             get_config_path,
+            get_app_version,
+            get_system_integration_status,
+            set_default_explorer,
+            create_shortcuts,
+            check_for_updates,
+            start_or_resume_update,
+            pause_update,
+            cancel_update,
+            get_update_status,
+            launch_update_installer,
         ])
         .run(tauri::generate_context!())
         .expect("error while running GlideFiles");
