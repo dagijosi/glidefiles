@@ -1,27 +1,119 @@
-import type { FileEntry, ThemeId } from './types';
+import type { FileEntry, ThemeDef, ThemeGroupId, ThemeId } from './types';
 
-export const ACCENT_SWATCHES: Array<{ name: string; rgb: [number, number, number] }> = [
-  { name: 'Silver', rgb: [212, 212, 218] },
-  { name: 'Cobalt', rgb: [92, 156, 245] },
-  { name: 'Teal', rgb: [62, 184, 178] },
-  { name: 'Sage', rgb: [76, 186, 132] },
-  { name: 'Amber', rgb: [224, 164, 68] },
-  { name: 'Rose', rgb: [228, 102, 114] },
+export const THEME_GROUPS: ThemeGroupId[] = ['Focus', 'Soft', 'Color', 'Light', 'High contrast'];
+
+export const THEMES: ThemeDef[] = [
+  // Focus — ultra-quiet matte darks
+  { id: 'obsidian', name: 'Obsidian', group: 'Focus', bg: '#050506', panel: '#151518', text: '#ededf0', muted: '#96969f', accent: '#d4d4d8', folderStyle: 'anodized', folderTint: 'gold', pattern: 'none' },
+  { id: 'obsidian-blue', name: 'Obsidian Blue', group: 'Focus', bg: '#08090b', panel: '#13161b', text: '#e8ebf0', muted: '#9097a3', accent: '#6f9de6', folderStyle: 'obsidian', folderTint: 'cobalt', pattern: 'none' },
+  { id: 'oled-ink', name: 'OLED Ink', group: 'Focus', bg: '#000000', panel: '#0e0e0f', text: '#e0e0e3', muted: '#949499', accent: '#6ec49c', folderStyle: 'graphite', folderTint: 'sage', pattern: 'none' },
+  { id: 'graphite', name: 'Graphite', group: 'Focus', bg: '#1a1b1d', panel: '#252629', text: '#e8e8ea', muted: '#9d9fa5', accent: '#8da8d6', folderStyle: 'graphite', folderTint: 'cobalt', pattern: 'dots' },
+
+  // Soft — desaturated neutrals with a whisper of warmth or cool
+  { id: 'nord', name: 'Nord', group: 'Soft', bg: '#1d2026', panel: '#272b33', text: '#e6e9ef', muted: '#9aa3b2', accent: '#82b4c4', folderStyle: 'frosted', folderTint: 'cobalt', pattern: 'dots' },
+  { id: 'rose-pine', name: 'Rose Pine', group: 'Soft', bg: '#17161c', panel: '#22212a', text: '#e2e0e8', muted: '#9b98a8', accent: '#cfa6a9', folderStyle: 'anodized', folderTint: 'rose', pattern: 'none' },
+  { id: 'gruvbox', name: 'Gruvbox', group: 'Soft', bg: '#1b1b19', panel: '#262522', text: '#e6dfd0', muted: '#a39b8d', accent: '#cfa955', folderStyle: 'monolith', folderTint: 'gold', pattern: 'grain' },
+  { id: 'forest', name: 'Forest', group: 'Soft', bg: '#111513', panel: '#1b211e', text: '#e0e6e2', muted: '#8e9c93', accent: '#7cb486', folderStyle: 'anodized', folderTint: 'sage', pattern: 'grain' },
+
+  // Color — calm neutral surfaces with restrained single accents (no heavy tint wash)
+  { id: 'tokyo-night', name: 'Tokyo Night', group: 'Color', bg: '#13141a', panel: '#1c1e26', text: '#d6dcf0', muted: '#8f96ad', accent: '#7b9ae0', folderStyle: 'frosted', folderTint: 'cobalt', pattern: 'grid' },
+  { id: 'dracula', name: 'Dracula', group: 'Color', bg: '#18181e', panel: '#23232c', text: '#ebeaf0', muted: '#9a9cad', accent: '#a992d6', folderStyle: 'anodized', folderTint: 'rose', pattern: 'none' },
+  { id: 'ember', name: 'Ember', group: 'Color', bg: '#151312', panel: '#201c1a', text: '#ece6e2', muted: '#a29790', accent: '#d48e68', folderStyle: 'anodized', folderTint: 'gold', pattern: 'none' },
+  { id: 'catppuccin-mocha', name: 'Catppuccin Mocha', group: 'Color', bg: '#18181f', panel: '#23232d', text: '#d8dceb', muted: '#9a9eb2', accent: '#b09ad6', folderStyle: 'frosted', folderTint: 'rose', pattern: 'none' },
+  { id: 'one-dark', name: 'One Dark', group: 'Color', bg: '#1c1e22', panel: '#25282e', text: '#dcdfe6', muted: '#9aa0ac', accent: '#6ea5d8', folderStyle: 'monolith', folderTint: 'cobalt', pattern: 'none' },
+
+  // Light — clean, airy, Apple-calibrated daylight surfaces (≥ 4.5:1 text contrast)
+  { id: 'catppuccin-latte', name: 'Catppuccin Latte', group: 'Light', bg: '#f8f9fb', panel: '#eff1f5', text: '#2b2e3d', muted: '#5c6175', accent: '#6c46d4', folderStyle: 'duotone', folderTint: 'rose', pattern: 'none' },
+  { id: 'solarized-light', name: 'Solarized Light', group: 'Light', bg: '#fcfbf7', panel: '#f2efe7', text: '#1d2f36', muted: '#55676e', accent: '#1d6b99', folderStyle: 'duotone', folderTint: 'gold', pattern: 'grain' },
+  { id: 'clean', name: 'Clean', group: 'Light', bg: '#ffffff', panel: '#f4f5f7', text: '#14151a', muted: '#595d68', accent: '#2563eb', folderStyle: 'duotone', folderTint: 'cobalt', pattern: 'dots' },
+  { id: 'paper-warm', name: 'Paper Warm', group: 'Light', bg: '#fbf9f5', panel: '#f1ede6', text: '#25221e', muted: '#625b52', accent: '#965433', folderStyle: 'duotone', folderTint: 'gold', pattern: 'grain' },
+  { id: 'mint', name: 'Mint', group: 'Light', bg: '#f8fbfa', panel: '#edf3f0', text: '#182520', muted: '#50635b', accent: '#1b7258', folderStyle: 'duotone', folderTint: 'sage', pattern: 'dots' },
+
+  // High contrast — maximum legibility, zero background pattern
+  { id: 'high-contrast-dark', name: 'High Contrast Dark', group: 'High contrast', bg: '#000000', panel: '#141414', text: '#ffffff', muted: '#d0d0d0', accent: '#ffd400', folderStyle: 'monolith', folderTint: 'gold', pattern: 'none' },
+  { id: 'high-contrast-light', name: 'High Contrast Light', group: 'High contrast', bg: '#ffffff', panel: '#ebebed', text: '#000000', muted: '#2d2d2d', accent: '#0033cc', folderStyle: 'monolith', folderTint: 'cobalt', pattern: 'none' },
 ];
 
-export const THEME_PRESETS: Array<{
-  id: ThemeId;
-  label: string;
-  swatches: [string, string, string, string];
-}> = [
-  { id: 'midnight', label: 'Midnight Mica', swatches: ['#0a0a0b', '#0f0f11', '#18181b', '#f2f2f4'] },
-  { id: 'obsidian', label: 'Obsidian Dark', swatches: ['#050505', '#0a0a0b', '#141417', '#f4f4f5'] },
-  { id: 'slate', label: 'Slate Frost', swatches: ['#18181b', '#1d1d21', '#28282e', '#f4f4f6'] },
-  { id: 'light', label: 'Clean Light', swatches: ['#f4f5f7', '#eceef2', '#ffffff', '#16181c'] },
-];
+export function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+export function getTheme(id: ThemeId): ThemeDef {
+  return THEMES.find((t) => t.id === id) ?? THEMES[0];
+}
+
+export function isLightTheme(id: ThemeId): boolean {
+  const [r, g, b] = hexToRgb(getTheme(id).bg);
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.5;
+}
 
 export function themeLabel(id: ThemeId): string {
-  return THEME_PRESETS.find((t) => t.id === id)?.label ?? 'Midnight Mica';
+  return getTheme(id).name;
+}
+
+export const ACCENT_SWATCHES: Array<{ name: string; rgb: [number, number, number] }> = [
+  { name: 'Silver', rgb: [212, 212, 216] },
+  { name: 'Cobalt', rgb: [91, 157, 255] },
+  { name: 'Sky', rgb: [122, 162, 247] },
+  { name: 'Teal', rgb: [136, 192, 208] },
+  { name: 'Mint', rgb: [61, 220, 151] },
+  { name: 'Sage', rgb: [143, 206, 143] },
+  { name: 'Amber', rgb: [250, 189, 47] },
+  { name: 'Ember', rgb: [255, 138, 76] },
+  { name: 'Lavender', rgb: [189, 147, 249] },
+  { name: 'Rose', rgb: [235, 188, 186] },
+];
+
+export function applyThemeCss(theme: ThemeDef, accentRgb: [number, number, number]) {
+  const root = document.documentElement;
+  const light = isLightTheme(theme.id);
+  const [tr, tg, tb] = hexToRgb(theme.text);
+
+  root.setAttribute('data-theme', theme.id);
+  root.setAttribute('data-theme-mode', light ? 'light' : 'dark');
+
+  // bg = main file area; panel = sidebar and address bar; muted = sizes, dates, inactive items
+  const isObsidian = theme.id === 'obsidian';
+  root.style.setProperty('--bg-window', theme.bg);
+  root.style.setProperty('--bg-panel', theme.bg);
+  root.style.setProperty('--bg-toolbar', theme.panel);
+  root.style.setProperty('--bg-sidebar', theme.panel);
+  root.style.setProperty('--bg-header', theme.panel);
+  root.style.setProperty('--bg-card', theme.panel);
+  root.style.setProperty(
+    '--bg-raised',
+    isObsidian ? '#2F2F32' : `color-mix(in srgb, ${theme.panel} 88%, ${theme.text} 12%)`
+  );
+  root.style.setProperty('--bg-hover', `rgba(${tr}, ${tg}, ${tb}, ${light ? 0.06 : 0.08})`);
+  root.style.setProperty('--bg-row-alt', `rgba(${tr}, ${tg}, ${tb}, 0.025)`);
+  root.style.setProperty(
+    '--border',
+    isObsidian
+      ? '#28282B'
+      : `rgba(${tr}, ${tg}, ${tb}, ${theme.group === 'High contrast' ? 0.28 : light ? 0.1 : 0.09})`
+  );
+  root.style.setProperty(
+    '--border-strong',
+    isObsidian
+      ? '#3A3A3F'
+      : `rgba(${tr}, ${tg}, ${tb}, ${theme.group === 'High contrast' ? 0.5 : light ? 0.18 : 0.17})`
+  );
+  root.style.setProperty('--danger-muted', isObsidian ? '#CC6066' : '#cc6066');
+  root.style.setProperty('--text-primary', theme.text);
+  root.style.setProperty('--text-secondary', theme.text);
+  root.style.setProperty('--text-muted', theme.muted);
+  root.style.setProperty('--scrim', light ? 'rgba(0, 0, 0, 0.34)' : 'rgba(0, 0, 0, 0.65)');
+  root.style.setProperty(
+    '--shadow-float',
+    light ? '0 10px 28px rgba(0, 0, 0, 0.14)' : '0 12px 32px rgba(0, 0, 0, 0.58)'
+  );
+
+  applyAccentCss(accentRgb, light);
 }
 
 export function applyAccentCss(rgb: [number, number, number], isLight: boolean) {
@@ -29,7 +121,7 @@ export function applyAccentCss(rgb: [number, number, number], isLight: boolean) 
   const root = document.documentElement;
   root.style.setProperty('--accent', `rgb(${r}, ${g}, ${b})`);
   root.style.setProperty('--accent-soft', `rgba(${r}, ${g}, ${b}, ${isLight ? 0.14 : 0.13})`);
-  root.style.setProperty('--accent-selected', `rgba(${r}, ${g}, ${b}, ${isLight ? 0.18 : 0.18})`);
+  root.style.setProperty('--accent-selected', `rgba(${r}, ${g}, ${b}, 0.20)`);
   const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
   root.style.setProperty('--on-accent', lum > 0.52 ? '#0f1116' : '#f8fafc');
 }

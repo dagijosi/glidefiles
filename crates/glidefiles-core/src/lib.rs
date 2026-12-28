@@ -7,7 +7,10 @@ pub mod preview;
 pub mod search;
 pub mod system;
 
-pub use config::{AppConfig, DensityPreset, StartupBehavior, ThemePreset, ViewMode};
+pub use config::{
+    AppConfig, DensityPreset, StartupBehavior, ThemeGroup, ThemePreset, ThemeSpec, ViewMode,
+    THEME_LIST,
+};
 pub use fs_ops::{
     compute_bulk_rename_name, spawn_folder_size, validate_entry_name, ConflictPolicy, JobEvent,
     JobHandle, JobKind, UndoAction,

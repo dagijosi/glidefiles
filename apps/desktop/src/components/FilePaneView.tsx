@@ -98,7 +98,7 @@ export function FilePaneView({
   const isDragging = draggingPaths.length > 0;
   const isLarge = iconSize === 'large';
   const tileW = isLarge ? 116 : 92;
-  const gridTileH = isLarge ? (gridLabelLines === 1 ? 94 : 108) : gridLabelLines === 1 ? 74 : 86;
+  const gridTileH = isLarge ? (gridLabelLines === 1 ? 94 : 120) : gridLabelLines === 1 ? 74 : 102;
   const gridIconPx = isLarge ? 68 : 52;
   const minGap = Math.max(4, gridGapPref - 2);
   const maxGap = Math.max(minGap, gridGapPref + 10);
@@ -212,11 +212,16 @@ export function FilePaneView({
 
   return (
     <div
-      className="h-full w-full flex flex-col min-h-0 outline-none"
+      className="h-full w-full flex flex-col min-h-0 outline-none relative overflow-hidden"
       style={{ background: 'var(--bg-panel)' }}
       tabIndex={0}
       onKeyDown={handlePaneKeyDown}
     >
+      {/* Subtle optional background image + CSS pattern layer (auto-disabled on High Contrast) */}
+      <div className="gf-file-area-bg" aria-hidden="true">
+        <div className="gf-file-area-bg-image" />
+        <div className="gf-file-area-bg-pattern" />
+      </div>
       {/* Archive banner */}
       {archiveInner !== null && (
         <div
@@ -299,7 +304,7 @@ export function FilePaneView({
       {/* Main scrollable virtualized content */}
       <div
         ref={scrollRef}
-        className="flex-1 min-h-0 overflow-auto relative"
+        className="flex-1 min-h-0 overflow-auto relative z-[1]"
         onClick={(e) => {
           if (e.target === e.currentTarget) onClearSelection();
         }}
@@ -408,7 +413,7 @@ export function FilePaneView({
                 >
                   {selected && selectionStyle === 'bar' && (
                     <span
-                      className="absolute left-[2px] top-[7px] bottom-[7px] w-[2.5px] rounded-full"
+                      className="absolute left-0 top-[6px] bottom-[6px] w-[3px] rounded-full"
                       style={{ background: 'var(--accent)' }}
                     />
                   )}
@@ -543,13 +548,15 @@ export function FilePaneView({
                         )}
                         <FileIcon entry={entry} size={gridIconPx} folderStyle={folderStyle} />
                         <span
-                          className={`${gridLabelLines === 1 ? 'grid-clamp-1' : 'grid-clamp-2'} text-center text-[12px] leading-[15px] w-full`}
+                          className={`${gridLabelLines === 1 ? 'grid-clamp-1' : 'grid-clamp-2'} text-center text-[12px] leading-[16px] w-full pb-[2px]`}
                           style={{
                             marginTop: isLarge ? 4 : 3,
                             color: entry.is_hidden ? 'var(--text-muted)' : 'var(--text-primary)',
                           }}
                         >
-                          {formatGridName(displayLabel(entry), isLarge ? 24 : 18)}
+                          {gridLabelLines === 1
+                            ? formatGridName(displayLabel(entry), isLarge ? 24 : 18)
+                            : displayLabel(entry)}
                         </span>
                       </div>
                     );

@@ -613,25 +613,29 @@ impl GlideFilesApp {
             }
             7 => self.perform_undo(),
             8 => {
-                self.cfg.theme = ThemePreset::MidnightMica;
+                self.cfg.theme = ThemePreset::Obsidian;
+                self.cfg.accent_rgb = self.cfg.theme.spec().accent;
                 self.theme = Theme::from_preset(self.cfg.theme);
                 self.theme.save();
                 self.cfg.save();
             }
             9 => {
-                self.cfg.theme = ThemePreset::Obsidian;
+                self.cfg.theme = ThemePreset::ObsidianBlue;
+                self.cfg.accent_rgb = self.cfg.theme.spec().accent;
                 self.theme = Theme::from_preset(self.cfg.theme);
                 self.theme.save();
                 self.cfg.save();
             }
             10 => {
-                self.cfg.theme = ThemePreset::SlateFrost;
+                self.cfg.theme = ThemePreset::Graphite;
+                self.cfg.accent_rgb = self.cfg.theme.spec().accent;
                 self.theme = Theme::from_preset(self.cfg.theme);
                 self.theme.save();
                 self.cfg.save();
             }
             11 => {
-                self.cfg.theme = ThemePreset::CleanLight;
+                self.cfg.theme = ThemePreset::Clean;
+                self.cfg.accent_rgb = self.cfg.theme.spec().accent;
                 self.theme = Theme::from_preset(self.cfg.theme);
                 self.theme.save();
                 self.cfg.save();
@@ -3203,12 +3207,17 @@ impl GlideFilesApp {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = card_gap;
                                 for &preset in pair {
+                                    let spec = preset.spec();
                                     let active = self.cfg.theme == preset;
-                                    let (bg_w, bg_s, bg_c, fg) = Palette::preview_swatches(preset);
+                                    let bg_w = Color32::from_rgb(spec.bg[0], spec.bg[1], spec.bg[2]);
+                                    let bg_s = Color32::from_rgb(spec.panel[0], spec.panel[1], spec.panel[2]);
+                                    let fg = Color32::from_rgb(spec.text[0], spec.text[1], spec.text[2]);
+                                    let muted = Color32::from_rgb(spec.muted[0], spec.muted[1], spec.muted[2]);
+                                    let acc = Color32::from_rgb(spec.accent[0], spec.accent[1], spec.accent[2]);
                                     let (rect, resp) =
-                                        ui.allocate_exact_size(vec2(cw, 58.0), Sense::click());
+                                        ui.allocate_exact_size(vec2(cw, 62.0), Sense::click());
                                     let stroke = if active {
-                                        Stroke::new(1.5_f32, palette.accent)
+                                        Stroke::new(1.5_f32, acc)
                                     } else if resp.hovered() {
                                         Stroke::new(1.0_f32, palette.border_strong)
                                     } else {
@@ -3221,33 +3230,55 @@ impl GlideFilesApp {
                                         stroke,
                                         egui::StrokeKind::Inside,
                                     );
-                                    // Mini sidebar strip
+                                    // Mini sidebar panel strip
                                     let sb = Rect::from_min_max(
-                                        rect.min + vec2(4.0, 4.0),
+                                        rect.min + vec2(5.0, 5.0),
                                         pos2(rect.left() + 34.0, rect.bottom() - 24.0),
                                     );
                                     ui.painter().rect_filled(sb, CornerRadius::same(4), bg_s);
-                                    // Mini panel card
-                                    let pn = Rect::from_min_max(
-                                        pos2(rect.left() + 38.0, rect.top() + 4.0),
-                                        pos2(rect.right() - 4.0, rect.bottom() - 24.0),
-                                    );
-                                    ui.painter().rect_filled(pn, CornerRadius::same(4), bg_c);
                                     ui.painter().rect_filled(
-                                        Rect::from_min_size(pn.min + vec2(6.0, 8.0), vec2(42.0, 4.0)),
-                                        CornerRadius::same(2),
-                                        with_alpha(fg, 160),
+                                        Rect::from_min_size(sb.min + vec2(5.0, 8.0), vec2(18.0, 3.0)),
+                                        CornerRadius::same(1),
+                                        with_alpha(muted, 175),
                                     );
                                     ui.painter().rect_filled(
-                                        Rect::from_min_size(pn.min + vec2(6.0, 16.0), vec2(28.0, 4.0)),
-                                        CornerRadius::same(2),
-                                        with_alpha(fg, 80),
+                                        Rect::from_min_size(sb.min + vec2(5.0, 15.0), vec2(14.0, 3.0)),
+                                        CornerRadius::same(1),
+                                        with_alpha(muted, 115),
+                                    );
+                                    // Mini main area with selected row (20% accent + 3px left bar)
+                                    let row = Rect::from_min_max(
+                                        pos2(rect.left() + 40.0, rect.top() + 8.0),
+                                        pos2(rect.right() - 6.0, rect.top() + 21.0),
+                                    );
+                                    ui.painter().rect_filled(row, CornerRadius::same(3), with_alpha(acc, 51));
+                                    ui.painter().rect_filled(
+                                        Rect::from_min_size(row.min, vec2(3.0, row.height())),
+                                        CornerRadius::same(1),
+                                        acc,
+                                    );
+                                    ui.painter().rect_filled(
+                                        Rect::from_min_size(row.min + vec2(8.0, 5.0), vec2(44.0, 3.0)),
+                                        CornerRadius::same(1),
+                                        fg,
+                                    );
+                                    // Inactive row using muted color
+                                    ui.painter().rect_filled(
+                                        Rect::from_min_size(pos2(rect.left() + 48.0, rect.top() + 27.0), vec2(30.0, 3.0)),
+                                        CornerRadius::same(1),
+                                        muted,
+                                    );
+                                    // Accent swatch dot + theme name
+                                    ui.painter().circle_filled(
+                                        pos2(rect.left() + 11.0, rect.bottom() - 12.0),
+                                        3.5,
+                                        acc,
                                     );
                                     ui.painter().text(
-                                        pos2(rect.left() + 10.0, rect.bottom() - 12.0),
+                                        pos2(rect.left() + 19.0, rect.bottom() - 12.0),
                                         Align2::LEFT_CENTER,
                                         preset.label(),
-                                        FontId::proportional(12.0),
+                                        FontId::proportional(11.5),
                                         fg,
                                     );
                                     if active {
@@ -3256,11 +3287,12 @@ impl GlideFilesApp {
                                             pos2(rect.right() - 14.0, rect.bottom() - 12.0),
                                             12.0,
                                             Icon::Check,
-                                            palette.accent,
+                                            acc,
                                         );
                                     }
                                     if resp.clicked() {
                                         self.cfg.theme = preset;
+                                        self.cfg.accent_rgb = spec.accent;
                                         self.theme = Theme::from_preset(preset);
                                         self.theme.save();
                                         changed = true;

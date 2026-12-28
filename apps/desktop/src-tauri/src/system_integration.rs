@@ -511,6 +511,12 @@ fn refresh_shortcut_icons(ico_path: &std::path::Path) {
             .creation_flags(CREATE_NO_WINDOW)
             .output();
     }
+
+    // Notify Windows Shell to refresh cached shortcut & Explorer icons immediately.
+    unsafe {
+        use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+    }
 }
 
 #[cfg(not(windows))]

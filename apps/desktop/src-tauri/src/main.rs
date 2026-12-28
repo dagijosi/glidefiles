@@ -139,13 +139,7 @@ struct ConfigDto {
 
 impl From<&AppConfig> for ConfigDto {
     fn from(c: &AppConfig) -> Self {
-        let theme = match c.theme {
-            ThemePreset::MidnightMica => "midnight",
-            ThemePreset::Obsidian => "obsidian",
-            ThemePreset::SlateFrost => "slate",
-            ThemePreset::CleanLight => "light",
-        }
-        .to_string();
+        let theme = c.theme.id().to_string();
         let view_mode = match c.view_mode {
             ViewMode::Details => "list",
             ViewMode::Grid => "grid",
@@ -922,12 +916,7 @@ async fn get_config() -> Result<ConfigDto, String> {
 async fn save_config(dto: ConfigDto) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut cfg = AppConfig::load();
-        cfg.theme = match dto.theme.as_str() {
-            "obsidian" => ThemePreset::Obsidian,
-            "slate" => ThemePreset::SlateFrost,
-            "light" => ThemePreset::CleanLight,
-            _ => ThemePreset::MidnightMica,
-        };
+        cfg.theme = ThemePreset::from_id(dto.theme.as_str());
         cfg.accent_rgb = dto.accent_rgb;
         cfg.show_hidden = dto.show_hidden;
         cfg.dual_pane = dto.dual_pane;

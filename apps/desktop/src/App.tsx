@@ -59,6 +59,7 @@ import { Sidebar, type RecentItem } from './components/Sidebar';
 import { ThisPcView } from './components/ThisPcView';
 import {
   applyPreferencesCss,
+  FOLDER_TINTS,
   loadLastFolder,
   loadPreferences,
   loadSidebarOpen,
@@ -79,18 +80,21 @@ import type {
   ThemeId,
 } from './types';
 import {
-  applyAccentCss,
+  applyThemeCss,
   buildBreadcrumbs,
   formatBytes,
+  getTheme,
+  hexToRgb,
   matchesFilter,
   parentPath,
   pathTitle,
+  THEMES,
   themeLabel,
 } from './utils';
 
 const DEFAULT_CONFIG: AppConfig = {
-  theme: 'midnight',
-  accent_rgb: [212, 212, 218],
+  theme: 'obsidian',
+  accent_rgb: [212, 212, 216],
   show_hidden: false,
   dual_pane: false,
   show_preview_pane: false,
@@ -320,15 +324,25 @@ export default function App() {
     savePreferences(next);
   }, []);
 
+  const activeThemeObj = useMemo(() => {
+    const mqLight =
+      typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: light)').matches;
+    const id: ThemeId = prefs.followSystemTheme ? (mqLight ? 'clean' : 'obsidian') : config.theme;
+    return getTheme(id);
+  }, [config.theme, prefs.followSystemTheme]);
+
+  const effectiveFolderStyle = prefs.pairFolderTint ? activeThemeObj.folderStyle : prefs.folderStyle;
+  const effectiveFolderTint = prefs.pairFolderTint ? activeThemeObj.folderTint : prefs.folderTint;
+
   const iconSyncedOnceRef = useRef(false);
   useEffect(() => {
     const updateShortcuts = iconSyncedOnceRef.current;
     const timer = window.setTimeout(() => {
-      syncDynamicAppIcon(prefs.folderStyle, prefs.folderTint, updateShortcuts).catch(() => {});
+      syncDynamicAppIcon(effectiveFolderStyle, effectiveFolderTint, updateShortcuts).catch(() => {});
       iconSyncedOnceRef.current = true;
     }, updateShortcuts ? 140 : 400);
     return () => window.clearTimeout(timer);
-  }, [prefs.folderStyle, prefs.folderTint]);
+  }, [effectiveFolderStyle, effectiveFolderTint]);
 
   useEffect(() => {
     let dismissed = false;
@@ -374,26 +388,52 @@ export default function App() {
     api.saveConfig(next).catch(() => {});
   }, []);
 
-  // Apply theme & accent CSS variables live (supports Follow System Light/Dark mode)
+  // Apply theme & accent CSS variables live (Auto follows system light/dark: Obsidian / Clean)
   useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: light)');
     const apply = () => {
-      const effectiveTheme = prefs.followSystemTheme
+      const effectiveTheme: ThemeId = prefs.followSystemTheme
         ? mq.matches
-          ? 'light'
-          : config.theme === 'light'
-          ? 'midnight'
-          : config.theme
+          ? 'clean'
+          : 'obsidian'
         : config.theme;
-      document.documentElement.setAttribute('data-theme', effectiveTheme);
-      applyAccentCss(config.accent_rgb, effectiveTheme === 'light');
+      const themeObj = getTheme(effectiveTheme);
+      const accentRgb: [number, number, number] = prefs.followSystemTheme
+        ? hexToRgb(themeObj.accent)
+        : config.accent_rgb;
+      applyThemeCss(themeObj, accentRgb);
+
+      // Subtle paired folder tint (only when "Pair accent" / "Pair folders" is enabled)
+      const root = document.documentElement;
+      const tintId = prefs.pairFolderTint ? themeObj.folderTint : prefs.folderTint;
+      const tint = FOLDER_TINTS.find((t) => t.id === tintId) ?? FOLDER_TINTS[0];
+      root.style.setProperty('--folder-front', tint.front);
+      root.style.setProperty('--folder-back', tint.back);
+
+      // Subtle paired background pattern (auto-disabled on High Contrast themes)
+      const isHc =
+        themeObj.id === 'high-contrast-dark' || themeObj.id === 'high-contrast-light';
+      const effectivePattern = isHc
+        ? 'none'
+        : prefs.pairBgPattern
+        ? themeObj.pattern
+        : prefs.bgPattern;
+      root.setAttribute('data-bg-pattern', effectivePattern);
     };
     apply();
     if (prefs.followSystemTheme) {
       mq.addEventListener('change', apply);
       return () => mq.removeEventListener('change', apply);
     }
-  }, [config.theme, config.accent_rgb, prefs.followSystemTheme]);
+  }, [
+    config.theme,
+    config.accent_rgb,
+    prefs.followSystemTheme,
+    prefs.pairFolderTint,
+    prefs.folderTint,
+    prefs.pairBgPattern,
+    prefs.bgPattern,
+  ]);
 
   const loadTab = useCallback(
     async (
@@ -1416,36 +1456,20 @@ export default function App() {
         icon: <Search size={14} />,
         run: () => updateConfig({ ...config, show_hidden: !config.show_hidden }),
       },
-      {
-        id: 't-mid',
+      ...THEMES.map((preset) => ({
+        id: `t-${preset.id}`,
         group: 'Themes',
-        label: 'Midnight Mica',
+        label: preset.name,
         icon: <Settings size={14} />,
-        run: () => updateConfig({ ...config, theme: 'midnight' as ThemeId }),
-      },
-      {
-        id: 't-obs',
-        group: 'Themes',
-        label: 'Obsidian Dark',
-        icon: <Settings size={14} />,
-        run: () => updateConfig({ ...config, theme: 'obsidian' as ThemeId }),
-      },
-      {
-        id: 't-sla',
-        group: 'Themes',
-        label: 'Slate Frost',
-        icon: <Settings size={14} />,
-        run: () => updateConfig({ ...config, theme: 'slate' as ThemeId }),
-      },
-      {
-        id: 't-lig',
-        group: 'Themes',
-        label: 'Clean Light',
-        icon: <Settings size={14} />,
-        run: () => updateConfig({ ...config, theme: 'light' as ThemeId }),
-      },
+        run: () =>
+          updateConfig({
+            ...config,
+            theme: preset.id,
+            ...(prefs.pairThemeAccent ? { accent_rgb: hexToRgb(preset.accent) } : {}),
+          }),
+      })),
     ],
-    [config, newTab, updateConfig, updateIconSize, performUndo, refreshSide]
+    [config, prefs.pairThemeAccent, newTab, updateConfig, updateIconSize, performUndo, refreshSide]
   );
 
   const selectedBytes = useMemo(() => {
@@ -2108,7 +2132,7 @@ export default function App() {
                   entries={visibleEntries(leftTabs[leftIdx])}
                   viewMode={config.view_mode}
                   iconSize={iconSize}
-                  folderStyle={prefs.folderStyle}
+                  folderStyle={effectiveFolderStyle}
                   rowHeight={prefs.rowHeight}
                   zebraRows={prefs.zebraRows}
                   showExtensions={prefs.showExtensions}
@@ -2156,7 +2180,7 @@ export default function App() {
                   entries={visibleEntries(rightTabs[rightIdx])}
                   viewMode={config.view_mode}
                   iconSize={iconSize}
-                  folderStyle={prefs.folderStyle}
+                  folderStyle={effectiveFolderStyle}
                   rowHeight={prefs.rowHeight}
                   zebraRows={prefs.zebraRows}
                   showExtensions={prefs.showExtensions}
@@ -2197,7 +2221,7 @@ export default function App() {
               entries={curVisible}
               viewMode={config.view_mode}
               iconSize={iconSize}
-              folderStyle={prefs.folderStyle}
+              folderStyle={effectiveFolderStyle}
               rowHeight={prefs.rowHeight}
               zebraRows={prefs.zebraRows}
               showExtensions={prefs.showExtensions}
@@ -2244,10 +2268,10 @@ export default function App() {
         )}
       </div>
 
-      {/* Fixed 28px Status bar with 12px side padding */}
+      {/* Fixed 32px Status bar with comfortable vertical padding so text never clips */}
       {prefs.showStatusBar && (
         <footer
-          className="h-[28px] px-[12px] flex items-center justify-between shrink-0 text-[12px]"
+          className="h-[32px] px-[12px] pb-[2px] flex items-center justify-between shrink-0 text-[12px] leading-[16px]"
           style={{
             background: 'var(--bg-toolbar)',
             borderTop: '1px solid var(--border)',
@@ -2673,7 +2697,7 @@ export default function App() {
               <FileIcon
                 entry={dragState.primaryEntry}
                 size={22}
-                folderStyle={prefs.folderStyle}
+                folderStyle={effectiveFolderStyle}
               />
               <span className="truncate font-medium max-w-[180px]">
                 {dragState.primaryEntry.name}

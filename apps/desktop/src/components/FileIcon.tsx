@@ -69,7 +69,7 @@ export function FolderGlyph({
       height={size}
       viewBox="0 0 64 64"
       fill="none"
-      className={`shrink-0 ${className}`}
+      className={`gf-folder-svg shrink-0 ${className}`}
       style={{ opacity, filter: shadow }}
       aria-hidden="true"
     >

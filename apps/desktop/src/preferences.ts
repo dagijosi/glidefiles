@@ -1,3 +1,5 @@
+import type { AppConfig, ThemeId } from './types';
+
 export type FolderStyleId =
   | 'frosted'
   | 'graphite'
@@ -19,13 +21,21 @@ export type OpenBehavior = 'home' | 'last' | 'thispc';
 export type DateFormatMode = 'absolute' | 'relative';
 export type SizeUnitsMode = 'binary' | 'decimal';
 export type DensityPresetId = 'compact' | 'comfortable' | 'spacious';
-export type SurfaceTintId = 'graphite' | 'warm' | 'cool' | 'ink';
+export type SurfaceTintId = 'default' | 'graphite' | 'warm' | 'cool' | 'ink';
 export type SurfaceContrastId = 'soft' | 'balanced' | 'high';
 export type UiFontId = 'system' | 'sans' | 'mono';
 export type SelectionStyleId = 'bar' | 'fill' | 'outline';
 export type GridFitId = 'contain' | 'cover';
 export type TabStyleId = 'underline' | 'pill' | 'flush';
 export type BreadcrumbStyleId = 'chips' | 'classic';
+export type BackgroundPatternId = 'none' | 'dots' | 'grid' | 'grain';
+
+export const BACKGROUND_PATTERNS: Array<{ id: BackgroundPatternId; label: string }> = [
+  { id: 'none', label: 'None' },
+  { id: 'dots', label: 'Dots' },
+  { id: 'grid', label: 'Grid' },
+  { id: 'grain', label: 'Grain' },
+];
 
 export interface FileTagDef {
   id: string;
@@ -41,10 +51,45 @@ export const DEFAULT_TAGS: FileTagDef[] = [
 ];
 
 export const SURFACE_TINTS: Array<{ id: SurfaceTintId; label: string; swatch: string }> = [
+  { id: 'default', label: 'Theme', swatch: 'transparent' },
   { id: 'graphite', label: 'Graphite', swatch: '#141417' },
   { id: 'warm', label: 'Warm', swatch: '#191714' },
   { id: 'cool', label: 'Cool', swatch: '#12151a' },
   { id: 'ink', label: 'Deep Ink', swatch: '#0e0f14' },
+];
+
+export interface CustomThemeColors {
+  bgWindow?: string;
+  bgSidebar?: string;
+  bgPanel?: string;
+  bgCard?: string;
+  textPrimary?: string;
+  textMuted?: string;
+  border?: string;
+}
+
+export interface SavedCustomTheme {
+  id: string;
+  name: string;
+  baseTheme: ThemeId;
+  accentRgb: [number, number, number];
+  colors: CustomThemeColors;
+  surfaceTint: SurfaceTintId;
+  surfaceContrast: SurfaceContrastId;
+}
+
+export const CUSTOM_COLOR_FIELDS: Array<{
+  key: keyof CustomThemeColors;
+  label: string;
+  cssVar: string;
+}> = [
+  { key: 'bgWindow', label: 'Window', cssVar: '--bg-window' },
+  { key: 'bgSidebar', label: 'Sidebar', cssVar: '--bg-sidebar' },
+  { key: 'bgPanel', label: 'Panel', cssVar: '--bg-panel' },
+  { key: 'bgCard', label: 'Card', cssVar: '--bg-card' },
+  { key: 'textPrimary', label: 'Text', cssVar: '--text-primary' },
+  { key: 'textMuted', label: 'Muted text', cssVar: '--text-muted' },
+  { key: 'border', label: 'Border', cssVar: '--border' },
 ];
 
 export const UI_FONTS: Array<{ id: UiFontId; label: string }> = [
@@ -83,6 +128,8 @@ export interface UiPreferences {
   fileTags: Record<string, string>;
   // Extended appearance customization
   followSystemTheme: boolean;
+  pairThemeAccent: boolean;
+  pairFolderTint: boolean;
   surfaceTint: SurfaceTintId;
   surfaceContrast: SurfaceContrastId;
   uiFont: UiFontId;
@@ -96,6 +143,15 @@ export interface UiPreferences {
   tabStyle: TabStyleId;
   breadcrumbStyle: BreadcrumbStyleId;
   customTags: FileTagDef[];
+  customColors: CustomThemeColors;
+  customThemes: SavedCustomTheme[];
+  // Optional subtle background texture / muted image
+  pairBgPattern: boolean;
+  bgPattern: BackgroundPatternId;
+  bgPatternOpacity: number;
+  bgImageDataUrl: string | null;
+  bgImageOpacity: number;
+  bgImageBlur: number;
 }
 
 export const FOLDER_TINTS: Array<{
@@ -131,7 +187,9 @@ export const DEFAULT_PREFS: UiPreferences = {
   showDrives: true,
   fileTags: {},
   followSystemTheme: false,
-  surfaceTint: 'graphite',
+  pairThemeAccent: true,
+  pairFolderTint: true,
+  surfaceTint: 'default',
   surfaceContrast: 'balanced',
   uiFont: 'system',
   selectionStyle: 'bar',
@@ -144,6 +202,14 @@ export const DEFAULT_PREFS: UiPreferences = {
   tabStyle: 'underline',
   breadcrumbStyle: 'chips',
   customTags: DEFAULT_TAGS,
+  customColors: {},
+  customThemes: [],
+  pairBgPattern: true,
+  bgPattern: 'none',
+  bgPatternOpacity: 0.05,
+  bgImageDataUrl: null,
+  bgImageOpacity: 0.18,
+  bgImageBlur: 8,
 };
 
 const STORAGE_KEY = 'glidefiles.prefs.v1';
@@ -205,8 +271,10 @@ export function savePreferences(prefs: UiPreferences) {
 export function applyPreferencesCss(prefs: UiPreferences) {
   const root = document.documentElement;
   const tint = FOLDER_TINTS.find((f) => f.id === prefs.folderTint) ?? FOLDER_TINTS[0];
-  root.style.setProperty('--folder-front', tint.front);
-  root.style.setProperty('--folder-back', tint.back);
+  if (!prefs.pairFolderTint) {
+    root.style.setProperty('--folder-front', tint.front);
+    root.style.setProperty('--folder-back', tint.back);
+  }
   root.style.setProperty('--ui-font-size', `${prefs.fontSize}px`);
   root.style.setProperty('--ui-radius', `${prefs.cornerRadius}px`);
   root.style.setProperty('--ui-row-height', `${prefs.rowHeight}px`);
@@ -219,18 +287,78 @@ export function applyPreferencesCss(prefs: UiPreferences) {
   root.setAttribute('data-grid-fit', prefs.gridFit);
   root.setAttribute('data-tab-style', prefs.tabStyle);
   root.setAttribute('data-breadcrumb-style', prefs.breadcrumbStyle);
+  root.style.setProperty(
+    '--bg-pattern-opacity',
+    String(Math.min(0.14, Math.max(0.02, prefs.bgPatternOpacity ?? 0.05)))
+  );
+  root.style.setProperty(
+    '--bg-image-opacity',
+    String(Math.min(0.45, Math.max(0.05, prefs.bgImageOpacity ?? 0.18)))
+  );
+  root.style.setProperty(
+    '--bg-image-blur',
+    `${Math.min(24, Math.max(0, prefs.bgImageBlur ?? 8))}px`
+  );
+  if (prefs.bgImageDataUrl) {
+    root.style.setProperty('--bg-image-url', `url("${prefs.bgImageDataUrl}")`);
+  } else {
+    root.style.removeProperty('--bg-image-url');
+  }
+
+  // Apply custom per-token color overrides live, removing any cleared overrides
+  const colors = prefs.customColors ?? {};
+  for (const field of CUSTOM_COLOR_FIELDS) {
+    const val = colors[field.key];
+    if (val && /^#[0-9a-fA-F]{6}$/.test(val)) {
+      root.style.setProperty(field.cssVar, val);
+      if (field.key === 'bgPanel') {
+        root.style.setProperty('--bg-header', val);
+      } else if (field.key === 'bgWindow') {
+        root.style.setProperty('--bg-toolbar', val);
+      } else if (field.key === 'border') {
+        root.style.setProperty('--border-strong', val);
+      }
+    } else {
+      root.style.removeProperty(field.cssVar);
+      if (field.key === 'bgPanel') {
+        root.style.removeProperty('--bg-header');
+      } else if (field.key === 'bgWindow') {
+        root.style.removeProperty('--bg-toolbar');
+      } else if (field.key === 'border') {
+        root.style.removeProperty('--border-strong');
+      }
+    }
+  }
 }
 
-export function exportAppearanceJson(prefs: UiPreferences): string {
-  const { fileTags: _ignore, ...appearance } = prefs;
-  return JSON.stringify({ glidefiles_appearance_v1: true, ...appearance }, null, 2);
+export function exportAppearanceJson(
+  prefs: UiPreferences,
+  config?: Pick<AppConfig, 'theme' | 'accent_rgb'>
+): string {
+  const { fileTags: _ignore, bgImageDataUrl: _ignoreImg, ...appearance } = prefs;
+  return JSON.stringify(
+    {
+      glidefiles_appearance_v1: true,
+      ...(config ? { theme: config.theme, accent_rgb: config.accent_rgb } : {}),
+      ...appearance,
+    },
+    null,
+    2
+  );
 }
 
-export function parseImportedAppearance(raw: string, current: UiPreferences): UiPreferences | null {
+export function parseImportedAppearance(
+  raw: string,
+  current: UiPreferences
+): { prefs: UiPreferences; theme?: ThemeId; accent_rgb?: [number, number, number] } | null {
   try {
-    const parsed = JSON.parse(raw) as Partial<UiPreferences> & { glidefiles_appearance_v1?: boolean };
+    const parsed = JSON.parse(raw) as Partial<UiPreferences> & {
+      glidefiles_appearance_v1?: boolean;
+      theme?: ThemeId;
+      accent_rgb?: [number, number, number];
+    };
     if (!parsed || typeof parsed !== 'object') return null;
-    return {
+    const prefs: UiPreferences = {
       ...current,
       ...parsed,
       rowHeight: Math.min(48, Math.max(24, Number(parsed.rowHeight ?? current.rowHeight))),
@@ -239,7 +367,23 @@ export function parseImportedAppearance(raw: string, current: UiPreferences): Ui
       gridGap: Math.min(24, Math.max(4, Number(parsed.gridGap ?? current.gridGap))),
       hiddenOpacity: Math.min(1, Math.max(0.3, Number(parsed.hiddenOpacity ?? current.hiddenOpacity))),
       sidebarWidth: Math.min(380, Math.max(170, Number(parsed.sidebarWidth ?? current.sidebarWidth))),
+      customColors:
+        parsed.customColors && typeof parsed.customColors === 'object'
+          ? parsed.customColors
+          : current.customColors,
+      customThemes: Array.isArray(parsed.customThemes) ? parsed.customThemes : current.customThemes,
       fileTags: current.fileTags,
+    };
+    const validAccent =
+      Array.isArray(parsed.accent_rgb) &&
+      parsed.accent_rgb.length === 3 &&
+      parsed.accent_rgb.every((n) => typeof n === 'number' && n >= 0 && n <= 255)
+        ? (parsed.accent_rgb as [number, number, number])
+        : undefined;
+    return {
+      prefs,
+      theme: typeof parsed.theme === 'string' ? parsed.theme : undefined,
+      accent_rgb: validAccent,
     };
   } catch {
     return null;

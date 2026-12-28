@@ -2,7 +2,47 @@ export type EntryKind = 'dir' | 'symlink' | 'archive' | 'file';
 export type SortColumn = 'name' | 'size' | 'type' | 'modified';
 export type SortDirection = 'asc' | 'desc';
 export type ViewMode = 'grid' | 'list';
-export type ThemeId = 'midnight' | 'obsidian' | 'slate' | 'light';
+export type ThemeGroupId = 'Focus' | 'Soft' | 'Color' | 'Light' | 'High contrast';
+
+export type ThemeId =
+  | 'obsidian'
+  | 'obsidian-blue'
+  | 'oled-ink'
+  | 'graphite'
+  | 'nord'
+  | 'rose-pine'
+  | 'gruvbox'
+  | 'forest'
+  | 'tokyo-night'
+  | 'dracula'
+  | 'ember'
+  | 'catppuccin-mocha'
+  | 'one-dark'
+  | 'catppuccin-latte'
+  | 'solarized-light'
+  | 'clean'
+  | 'paper-warm'
+  | 'mint'
+  | 'high-contrast-dark'
+  | 'high-contrast-light';
+
+export type FolderTintId = 'gold' | 'silver' | 'cobalt' | 'sage' | 'rose';
+export type FolderStyleKind = 'frosted' | 'graphite' | 'obsidian' | 'duotone' | 'monolith' | 'anodized';
+export type ThemePatternKind = 'none' | 'dots' | 'grid' | 'grain';
+
+export interface ThemeDef {
+  id: ThemeId;
+  name: string;
+  group: ThemeGroupId;
+  bg: string;
+  panel: string;
+  text: string;
+  muted: string;
+  accent: string;
+  folderStyle: FolderStyleKind;
+  folderTint: FolderTintId;
+  pattern: ThemePatternKind;
+}
 
 export interface FileEntry {
   name: string;

@@ -151,7 +151,7 @@ impl Default for ThemeSizes {
             sidebar_default_width: 224.0,
             sidebar_row_height: 30.0,
             toolbar_height: 28.0,
-            status_bar_height: 28.0,
+            status_bar_height: 32.0,
             table_header_height: 32.0,
             row_icon_size: 16.0,
             grid_tile_width: 112.0,
@@ -166,25 +166,53 @@ impl Default for ThemeSizes {
 }
 
 impl Theme {
+    fn from_spec(spec: glidefiles_core::ThemeSpec) -> Self {
+        let mut t = if spec.is_light() {
+            Self::light_base()
+        } else {
+            Self::dark_base()
+        };
+        t.name = spec.name.to_string();
+        t.is_light = spec.is_light();
+        t.colors.bg_window = spec.bg;
+        t.colors.bg_toolbar = spec.panel;
+        t.colors.bg_sidebar = spec.panel;
+        t.colors.bg_panel = spec.bg;
+        t.colors.bg_header = spec.panel;
+        t.colors.bg_card = spec.panel;
+        t.colors.bg_raised = spec.panel;
+        t.colors.text_primary = spec.text;
+        t.colors.text_secondary = spec.text;
+        t.colors.text_muted = spec.muted;
+        let (folder_front, folder_back) = spec.folder_colors();
+        t.colors.folder_color = folder_front;
+        t.colors.folder_back_color = folder_back;
+        t
+    }
+
     pub fn dark_matte() -> Self {
+        Self::from_spec(glidefiles_core::ThemePreset::Obsidian.spec())
+    }
+
+    fn dark_base() -> Self {
         Self {
-            name: "Midnight Matte".to_string(),
+            name: "Obsidian".to_string(),
             is_light: false,
             colors: ThemeColors {
-                bg_window: [10, 10, 11],
-                bg_sidebar: [15, 15, 17],
-                bg_toolbar: [12, 12, 14],
-                bg_panel: [18, 18, 20],
-                bg_card: [25, 25, 28],
-                bg_raised: [34, 34, 38],
-                bg_header: [20, 20, 23],
+                bg_window: [5, 5, 6],
+                bg_sidebar: [21, 21, 24],
+                bg_toolbar: [21, 21, 24],
+                bg_panel: [5, 5, 6],
+                bg_card: [21, 21, 24],
+                bg_raised: [28, 28, 32],
+                bg_header: [21, 21, 24],
                 bg_hover_alpha: 16,
                 bg_row_alt_alpha: 5,
                 border_alpha: 18,
                 border_strong_alpha: 32,
-                text_primary: [242, 242, 244],
-                text_secondary: [184, 184, 194],
-                text_muted: [142, 142, 154],
+                text_primary: [237, 237, 240],
+                text_secondary: [237, 237, 240],
+                text_muted: [150, 150, 159],
                 folder_color: [228, 186, 94],
                 folder_back_color: [188, 146, 62],
                 file_color: [198, 202, 212],
@@ -209,52 +237,25 @@ impl Theme {
         }
     }
 
-    pub fn dark_obsidian() -> Self {
-        let mut t = Self::dark_matte();
-        t.name = "Obsidian".to_string();
-        t.colors.bg_window = [5, 5, 5];
-        t.colors.bg_sidebar = [10, 10, 11];
-        t.colors.bg_toolbar = [7, 7, 8];
-        t.colors.bg_panel = [12, 12, 14];
-        t.colors.bg_card = [20, 20, 23];
-        t.colors.bg_raised = [30, 30, 34];
-        t.colors.bg_header = [15, 15, 17];
-        t.colors.folder_color = [232, 192, 104];
-        t
-    }
-
-    pub fn dark_slate() -> Self {
-        let mut t = Self::dark_matte();
-        t.name = "Slate".to_string();
-        t.colors.bg_window = [24, 24, 27];
-        t.colors.bg_sidebar = [29, 29, 33];
-        t.colors.bg_toolbar = [26, 26, 30];
-        t.colors.bg_panel = [32, 32, 36];
-        t.colors.bg_card = [40, 40, 46];
-        t.colors.bg_raised = [50, 50, 58];
-        t.colors.bg_header = [35, 35, 40];
-        t
-    }
-
-    pub fn light() -> Self {
+    fn light_base() -> Self {
         Self {
-            name: "Clean Light".to_string(),
+            name: "Clean".to_string(),
             is_light: true,
             colors: ThemeColors {
-                bg_window: [244, 245, 247],
-                bg_sidebar: [236, 238, 242],
-                bg_toolbar: [248, 249, 251],
+                bg_window: [255, 255, 255],
+                bg_sidebar: [240, 241, 244],
+                bg_toolbar: [240, 241, 244],
                 bg_panel: [255, 255, 255],
-                bg_card: [245, 246, 249],
-                bg_raised: [232, 235, 240],
-                bg_header: [250, 251, 252],
+                bg_card: [240, 241, 244],
+                bg_raised: [232, 234, 238],
+                bg_header: [240, 241, 244],
                 bg_hover_alpha: 12,
                 bg_row_alt_alpha: 5,
                 border_alpha: 18,
                 border_strong_alpha: 36,
-                text_primary: [22, 24, 28],
-                text_secondary: [68, 74, 86],
-                text_muted: [96, 104, 118],
+                text_primary: [23, 24, 28],
+                text_secondary: [23, 24, 28],
+                text_muted: [88, 92, 102],
                 folder_color: [218, 162, 48],
                 folder_back_color: [184, 132, 32],
                 file_color: [226, 230, 238],
@@ -280,12 +281,7 @@ impl Theme {
     }
 
     pub fn from_preset(preset: ThemePreset) -> Self {
-        match preset {
-            ThemePreset::MidnightMica => Self::dark_matte(),
-            ThemePreset::Obsidian => Self::dark_obsidian(),
-            ThemePreset::SlateFrost => Self::dark_slate(),
-            ThemePreset::CleanLight => Self::light(),
-        }
+        Self::from_spec(preset.spec())
     }
 
     pub fn config_path() -> Option<PathBuf> {
@@ -429,12 +425,7 @@ impl Palette {
             bg_header: rgb(c.bg_header),
             bg_hover: Color32::from_rgba_unmultiplied(tint, tint_b, tint_c, c.bg_hover_alpha),
             bg_row_alt: Color32::from_rgba_unmultiplied(tint, tint_b, tint_c, c.bg_row_alt_alpha),
-            bg_selected: Color32::from_rgba_unmultiplied(
-                ar,
-                ag,
-                ab,
-                if theme.is_light { 34 } else { 38 },
-            ),
+            bg_selected: Color32::from_rgba_unmultiplied(ar, ag, ab, 51),
             border: Color32::from_rgba_unmultiplied(tint, tint_b, tint_c, c.border_alpha),
             border_strong: Color32::from_rgba_unmultiplied(
                 tint,
@@ -474,6 +465,7 @@ impl Palette {
         }
     }
 
+    #[allow(dead_code)]
     pub fn preview_swatches(preset: ThemePreset) -> (Color32, Color32, Color32, Color32) {
         let t = Theme::from_preset(preset);
         let rgb = |v: [u8; 3]| Color32::from_rgb(v[0], v[1], v[2]);
