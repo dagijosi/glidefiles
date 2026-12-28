@@ -97,8 +97,8 @@ export function FilePaneView({
   };
   const isDragging = draggingPaths.length > 0;
   const isLarge = iconSize === 'large';
-  const tileW = isLarge ? 116 : 92;
-  const gridTileH = isLarge ? (gridLabelLines === 1 ? 94 : 120) : gridLabelLines === 1 ? 74 : 102;
+  const tileW = isLarge ? 120 : 98;
+  const gridTileH = isLarge ? (gridLabelLines === 1 ? 94 : 124) : gridLabelLines === 1 ? 74 : 106;
   const gridIconPx = isLarge ? 68 : 52;
   const minGap = Math.max(4, gridGapPref - 2);
   const maxGap = Math.max(minGap, gridGapPref + 10);
@@ -548,9 +548,9 @@ export function FilePaneView({
                         )}
                         <FileIcon entry={entry} size={gridIconPx} folderStyle={folderStyle} />
                         <span
-                          className={`${gridLabelLines === 1 ? 'grid-clamp-1' : 'grid-clamp-2'} text-center text-[12px] leading-[16px] w-full pb-[2px]`}
+                          className={`${gridLabelLines === 1 ? 'grid-clamp-1' : 'grid-clamp-2'} text-center text-[12px] w-full px-[2px]`}
                           style={{
-                            marginTop: isLarge ? 4 : 3,
+                            marginTop: isLarge ? 5 : 4,
                             color: entry.is_hidden ? 'var(--text-muted)' : 'var(--text-primary)',
                           }}
                         >

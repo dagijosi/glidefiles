@@ -590,8 +590,6 @@ body[data-gf-drag="copy"] * {
   -webkit-box-orient: vertical;
   overflow: hidden;
   text-overflow: ellipsis;
-  overflow-wrap: break-word;
-  word-break: break-word;
-  line-height: 16px;
-  max-height: 32px;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
 }
