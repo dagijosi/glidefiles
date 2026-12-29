@@ -170,3 +170,38 @@ fn test_size_units_decimal_vs_binary() {
     assert_eq!(format_bytes_with(1000, SizeUnits::Decimal), "1.00 KB");
     assert_eq!(format_bytes_with(1000, SizeUnits::Binary), "1000 B");
 }
+
+#[test]
+fn test_atomic_copy_and_search_sync() {
+    use glidefiles_core::fs_ops::copy_file_atomic;
+    use glidefiles_core::search::search_dir_sync;
+    use std::sync::atomic::AtomicBool;
+
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("source.bin");
+    let dst = dir.path().join("sub").join("copied.bin");
+    let payload = vec![42u8; 128 * 1024];
+    std::fs::write(&src, &payload).unwrap();
+
+    let cancel = AtomicBool::new(false);
+    let mut reported = 0u64;
+    let copied = copy_file_atomic(&src, &dst, &cancel, |n| reported += n).unwrap();
+    assert_eq!(copied, payload.len() as u64);
+    assert_eq!(reported, payload.len() as u64);
+    assert_eq!(std::fs::read(&dst).unwrap(), payload);
+
+    // Ensure node_modules is pruned during search_dir_sync.
+    let nm = dir.path().join("node_modules");
+    std::fs::create_dir_all(&nm).unwrap();
+    std::fs::write(nm.join("ignored.bin"), b"x").unwrap();
+
+    let hits = search_dir_sync(dir.path(), "*.bin", false, &cancel, 100);
+    assert_eq!(hits.len(), 2);
+    assert!(hits.iter().all(|h| !h.path.to_string_lossy().contains("node_modules")));
+
+    let smart_hits = search_dir_sync(dir.path(), "ext:bin size:>100kb", false, &cancel, 100);
+    assert_eq!(smart_hits.len(), 2);
+
+    let miss_hits = search_dir_sync(dir.path(), "ext:bin size:<1kb", false, &cancel, 100);
+    assert_eq!(miss_hits.len(), 0);
+}

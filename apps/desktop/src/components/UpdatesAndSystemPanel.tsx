@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import {
   Check,
   Download,
@@ -101,12 +102,12 @@ export function SystemIntegrationSection({
               }}
             />
             <div className="min-w-0">
-              <div className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
+              <div className="text-[13px] font-medium" style={{ color: 'var(--text-primary)' }}>
                 Default folder explorer
               </div>
-              <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+              <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
                 {status?.is_default_explorer
-                  ? 'Active — opening folders launches GlideFiles.'
+                  ? 'Active. Opening folders launches GlideFiles.'
                   : 'Windows Explorer opens folders by default.'}
               </div>
             </div>
@@ -168,7 +169,7 @@ export function SystemIntegrationSection({
         </div>
 
         {feedback && (
-          <div className="text-[11.5px]" style={{ color: 'var(--accent)' }}>
+          <div className="text-[12px]" style={{ color: 'var(--accent)' }}>
             {feedback}
           </div>
         )}
@@ -196,18 +197,25 @@ export function UpdatesSettingsTab() {
       .then(setAppVersion)
       .catch(() => {});
     loadStatus();
-  }, []);
 
-  useEffect(() => {
-    if (status?.state !== 'downloading' && status?.state !== 'verifying') return;
-    const id = window.setInterval(() => {
-      api
-        .getUpdateStatus()
-        .then(setStatus)
-        .catch(() => {});
-    }, 300);
-    return () => window.clearInterval(id);
-  }, [status?.state]);
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    listen<UpdateStatusSnapshot>('update:status', (event) => {
+      if (!disposed) {
+        setStatus(event.payload);
+      }
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
 
   const handleCheck = async () => {
     setChecking(true);
@@ -270,7 +278,7 @@ export function UpdatesSettingsTab() {
           style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}
         >
           <div>
-            <div className="text-[13.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
+            <div className="text-[13px] font-medium" style={{ color: 'var(--text-primary)' }}>
               Version <span className="font-mono-num">v{appVersion}</span>
             </div>
             <div className="text-[12px] mt-[2px]" style={{ color: 'var(--text-muted)' }}>
@@ -313,12 +321,8 @@ export function UpdatesSettingsTab() {
                   </span>
                   {(status?.asset_name ?? release?.asset_name) && (
                     <span
-                      className="font-mono-num text-[11px] px-[6px] py-[2px] rounded-[4px]"
-                      style={{
-                        background: 'var(--bg-raised)',
-                        color: 'var(--text-muted)',
-                        border: '1px solid var(--border)',
-                      }}
+                      className="font-mono-num text-[12px]"
+                      style={{ color: 'var(--text-muted)' }}
                     >
                       {status?.asset_name ?? release?.asset_name}
                     </span>
@@ -328,7 +332,7 @@ export function UpdatesSettingsTab() {
                   <button
                     type="button"
                     onClick={() => api.openEntry(release.html_url).catch(() => {})}
-                    className="gf-focus text-[11.5px] bg-transparent border-0 cursor-pointer flex items-center gap-[4px] hover:underline"
+                    className="gf-focus text-[12px] bg-transparent border-0 cursor-pointer flex items-center gap-[4px] hover:underline"
                     style={{ color: 'var(--text-muted)' }}
                   >
                     <span>Release notes</span>
@@ -357,7 +361,7 @@ export function UpdatesSettingsTab() {
                   />
                 </div>
                 <div
-                  className="flex items-center justify-between gap-[8px] text-[11.5px] font-mono-num flex-wrap"
+                  className="flex items-center justify-between gap-[8px] text-[12px] font-mono-num flex-wrap"
                   style={{ color: 'var(--text-muted)' }}
                 >
                   <span>

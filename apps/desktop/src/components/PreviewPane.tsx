@@ -105,7 +105,7 @@ export function PreviewPane({ content, onClose, title = 'Preview' }: PreviewPane
               >
                 <Music size={30} strokeWidth={1.5} />
               </div>
-              <div className="text-[13.5px] font-medium text-center" style={{ color: 'var(--text-primary)' }}>
+              <div className="text-[13px] font-medium text-center" style={{ color: 'var(--text-primary)' }}>
                 {content.title}
               </div>
               <audio key={content.src} src={content.src} controls autoPlay className="w-full max-w-[420px]" />
@@ -119,7 +119,7 @@ export function PreviewPane({ content, onClose, title = 'Preview' }: PreviewPane
               meta={content.truncated ? 'First 64 KB' : 'Text'}
             />
             <pre
-              className="flex-1 min-h-0 overflow-auto m-0 p-[12px] rounded-[8px] font-mono-num text-[12px] leading-[1.55] select-text whitespace-pre-wrap break-words"
+              className="flex-1 min-h-0 overflow-auto m-0 p-[12px] rounded-[8px] font-code text-[12px] leading-[1.55] select-text whitespace-pre-wrap break-words"
               style={{
                 background: 'var(--bg-window)',
                 border: '1px solid var(--border)',
@@ -206,7 +206,7 @@ export function PreviewPane({ content, onClose, title = 'Preview' }: PreviewPane
                 <button
                   type="button"
                   onClick={() => api.openEntry(content.path!)}
-                  className="gf-press gf-focus mt-[4px] h-[30px] px-[12px] rounded-[7px] flex items-center gap-[6px] text-[12.5px] cursor-pointer border-0"
+                  className="gf-press gf-focus mt-[4px] h-[30px] px-[12px] rounded-[7px] flex items-center gap-[6px] text-[13px] cursor-pointer border-0"
                   style={{ background: 'var(--bg-raised)', color: 'var(--text-primary)' }}
                 >
                   <ExternalLink size={13} />
@@ -218,7 +218,7 @@ export function PreviewPane({ content, onClose, title = 'Preview' }: PreviewPane
         ) : (
           <>
             <PreviewHeader icon={<AlertTriangle size={16} />} title={content.title} meta="Error" />
-            <div className="text-[12.5px]" style={{ color: 'var(--danger)' }}>
+            <div className="text-[13px]" style={{ color: 'var(--danger)' }}>
               {content.message}
             </div>
           </>

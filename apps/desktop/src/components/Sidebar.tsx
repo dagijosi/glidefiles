@@ -222,7 +222,7 @@ export function Sidebar({
                 <button
                   type="button"
                   onClick={() => onNavigate(child.path)}
-                  className="gf-focus flex-1 min-w-0 h-full flex items-center gap-[7px] pr-[8px] text-left text-[12.5px] bg-transparent border-0 cursor-pointer"
+                  className="gf-focus flex-1 min-w-0 h-full flex items-center gap-[7px] pr-[8px] text-left text-[13px] bg-transparent border-0 cursor-pointer"
                   style={{ color: active ? 'var(--text-primary)' : 'var(--text-secondary)' }}
                 >
                   {isOpen ? (
@@ -528,7 +528,7 @@ export function Sidebar({
                       type="button"
                       title={item.path}
                       onClick={() => onOpenRecent(item)}
-                      className="gf-focus flex-1 min-w-0 h-full flex items-center gap-[8px] pl-[12px] pr-[4px] text-left text-[12.5px] cursor-pointer bg-transparent border-0"
+                      className="gf-focus flex-1 min-w-0 h-full flex items-center gap-[8px] pl-[12px] pr-[4px] text-left text-[13px] cursor-pointer bg-transparent border-0"
                       style={{ color: active ? 'var(--text-primary)' : 'var(--text-secondary)' }}
                     >
                       {item.kind === 'dir' ? (
@@ -659,7 +659,7 @@ export function Sidebar({
                         style={{ color: active ? 'var(--text-primary)' : 'var(--text-muted)' }}
                       />
                       <span
-                        className="truncate text-[12.5px] flex-1"
+                        className="truncate text-[13px] flex-1"
                         style={{ color: active ? 'var(--text-primary)' : 'var(--text-secondary)' }}
                       >
                         {drive.name}
@@ -677,9 +677,9 @@ export function Sidebar({
                         style={{ background: 'rgba(128,128,138,0.22)' }}
                       >
                         <div
-                          className="h-full rounded-full transition-all duration-300"
+                          className="h-full rounded-full origin-left transition-transform duration-200"
                           style={{
-                            width: `${Math.max(2, pct)}%`,
+                            transform: `scaleX(${Math.max(0.02, Math.min(1, pct / 100))})`,
                             background: isLow ? 'var(--danger-muted)' : 'var(--accent)',
                           }}
                         />

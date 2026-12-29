@@ -1,6 +1,6 @@
 [package]
 name = "glidefiles-desktop"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2021"
 license = "MIT"
 
@@ -23,13 +23,20 @@ tauri = { version = "2", features = ["protocol-asset"] }
 toml = "0.8"
 
 [target.'cfg(windows)'.dependencies]
+windows-core = "0.58"
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
     "Win32_System_Registry",
+    "Win32_System_SystemServices",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "implement",
 ] }
 
 [profile.release]

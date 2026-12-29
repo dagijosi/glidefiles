@@ -100,7 +100,7 @@ impl FolderLoader {
     }
 }
 
-fn read_fs_dir(path: &Path, cancel: &AtomicBool) -> anyhow::Result<Vec<FileEntry>> {
+pub fn read_fs_dir(path: &Path, cancel: &AtomicBool) -> anyhow::Result<Vec<FileEntry>> {
     let read_dir = std::fs::read_dir(path)?;
     let mut entries = Vec::with_capacity(256);
 

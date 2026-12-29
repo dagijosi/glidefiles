@@ -2,9 +2,15 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 const MAX_CACHE_ENTRIES: usize = 900;
+const EVICT_BATCH_COUNT: usize = 180;
+
+struct CacheEntry {
+    data_url: String,
+    last_used: u64,
+}
 
 pub struct ThumbnailCache {
-    entries: Mutex<HashMap<String, String>>,
+    state: Mutex<(u64, HashMap<String, CacheEntry>)>,
 }
 
 impl Default for ThumbnailCache {
@@ -16,25 +22,45 @@ impl Default for ThumbnailCache {
 impl ThumbnailCache {
     pub fn new() -> Self {
         Self {
-            entries: Mutex::new(HashMap::new()),
+            state: Mutex::new((0, HashMap::with_capacity(MAX_CACHE_ENTRIES))),
         }
     }
 
     pub fn get_or_load(&self, path: &str, size: i32, is_dir: bool) -> Option<String> {
         let key = cache_key(path, size, is_dir);
-        if let Ok(map) = self.entries.lock() {
-            if let Some(cached) = map.get(&key) {
-                return Some(cached.clone());
+        if let Ok(mut guard) = self.state.lock() {
+            guard.0 = guard.0.wrapping_add(1);
+            let tick = guard.0;
+            if let Some(entry) = guard.1.get_mut(&key) {
+                entry.last_used = tick;
+                return Some(entry.data_url.clone());
             }
         }
 
         let data_url = load_shell_thumbnail_png_data_url(path, size)?;
 
-        if let Ok(mut map) = self.entries.lock() {
-            if map.len() >= MAX_CACHE_ENTRIES {
-                map.clear();
+        if let Ok(mut guard) = self.state.lock() {
+            guard.0 = guard.0.wrapping_add(1);
+            let tick = guard.0;
+            if guard.1.len() >= MAX_CACHE_ENTRIES {
+                // Evict least-recently-used batch instead of clearing the entire cache.
+                let mut order: Vec<(String, u64)> = guard
+                    .1
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.last_used))
+                    .collect();
+                order.sort_by_key(|(_, used)| *used);
+                for (k, _) in order.into_iter().take(EVICT_BATCH_COUNT) {
+                    guard.1.remove(&k);
+                }
             }
-            map.insert(key, data_url.clone());
+            guard.1.insert(
+                key,
+                CacheEntry {
+                    data_url: data_url.clone(),
+                    last_used: tick,
+                },
+            );
         }
         Some(data_url)
     }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronRight, Copy, Download, Image as ImageIcon, Keyboard, LayoutGrid, Palette as PaletteIcon, RotateCcw, Search, SlidersHorizontal, Trash2, Upload, X } from 'lucide-react';
+import { Check, ChevronRight, ClipboardPaste, Copy, Download, Eye, FileArchive, Folder, FolderOpen, FolderPlus, Hash, Image as ImageIcon, Info, Keyboard, LayoutGrid, List, Palette as PaletteIcon, Pencil, Pin, RefreshCw, RotateCcw, Scissors, Search, Share2, SlidersHorizontal, SquareTerminal, Trash2, Upload, X } from 'lucide-react';
 import type { AppConfig, PreviewContent, ThemeGroupId, ThemeId } from '../types';
 import {
   BACKGROUND_PATTERNS,
@@ -122,7 +122,7 @@ export function CommandPaletteModal({
                 onClose();
               }
             }}
-            className="flex-1 bg-transparent border-0 outline-none text-[14px]"
+            className="flex-1 bg-transparent border-0 outline-none text-[15px]"
             style={{ color: 'var(--text-primary)' }}
           />
           {query && (
@@ -191,7 +191,7 @@ export function CommandPaletteModal({
                         {cmd.shortcut.split('+').map((k) => (
                           <kbd
                             key={k}
-                            className="font-mono-num text-[11px] min-w-[20px] h-[20px] px-[5px] rounded-[4px] flex items-center justify-center"
+                            className="font-mono-num text-[12px] min-w-[20px] h-[20px] px-[5px] rounded-[4px] flex items-center justify-center"
                             style={{
                               background: active ? 'var(--bg-card)' : 'var(--bg-raised)',
                               color: active ? 'var(--text-secondary)' : 'var(--text-muted)',
@@ -222,7 +222,7 @@ export function CommandPaletteModal({
           <div className="flex items-center gap-[12px]">
             <span className="flex items-center gap-[5px]">
               <kbd
-                className="font-mono-num text-[11px] px-[4px] py-[1px] rounded-[4px]"
+                className="font-mono-num text-[12px] px-[4px] py-[1px] rounded-[4px]"
                 style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}
               >
                 ↑↓
@@ -231,7 +231,7 @@ export function CommandPaletteModal({
             </span>
             <span className="flex items-center gap-[5px]">
               <kbd
-                className="font-mono-num text-[11px] px-[5px] py-[1px] rounded-[4px]"
+                className="font-mono-num text-[12px] px-[5px] py-[1px] rounded-[4px]"
                 style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}
               >
                 ↵
@@ -241,7 +241,7 @@ export function CommandPaletteModal({
           </div>
           <span className="flex items-center gap-[5px]">
             <kbd
-              className="font-mono-num text-[11px] px-[5px] py-[1px] rounded-[4px]"
+              className="font-mono-num text-[12px] px-[5px] py-[1px] rounded-[4px]"
               style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}
             >
               Esc
@@ -424,7 +424,7 @@ export function SettingsModal({
           }}
         >
           <div
-            className="hidden sm:block px-[10px] pb-[8px] pt-[4px] text-[14px] font-medium"
+            className="hidden sm:block px-[10px] pb-[8px] pt-[4px] text-[15px] font-medium"
             style={{ color: 'var(--text-primary)' }}
           >
             Settings
@@ -460,7 +460,7 @@ export function SettingsModal({
             className="h-[48px] px-[20px] flex items-center justify-between shrink-0"
             style={{ borderBottom: '1px solid var(--border)' }}
           >
-            <h2 className="m-0 text-[14px] font-medium" style={{ color: 'var(--text-primary)' }}>
+            <h2 className="m-0 text-[15px] font-medium" style={{ color: 'var(--text-primary)' }}>
               {navItems.find((n) => n.id === tab)?.label}
             </h2>
             <button
@@ -672,14 +672,14 @@ export function SettingsModal({
                     >
                       <div className="flex items-center justify-between gap-[8px]">
                         <span
-                          className="text-[12.5px] font-medium"
+                          className="text-[13px] font-medium"
                           style={{ color: 'var(--text-primary)' }}
                         >
                           Accent color
                         </span>
                         <label
                           title="Pick custom accent color"
-                          className="gf-press h-[26px] px-[8px] rounded-[6px] flex items-center gap-[6px] cursor-pointer text-[11.5px] font-mono-num"
+                          className="gf-press h-[26px] px-[8px] rounded-[6px] flex items-center gap-[6px] cursor-pointer text-[12px] font-mono-num"
                           style={{
                             border: '1px solid var(--border-strong)',
                             background: 'var(--bg-toolbar)',
@@ -740,7 +740,7 @@ export function SettingsModal({
                     </div>
 
                     <div className="px-[14px] py-[10px] flex items-center justify-between gap-[12px]">
-                      <span className="text-[12.5px]" style={{ color: 'var(--text-secondary)' }}>
+                      <span className="text-[13px]" style={{ color: 'var(--text-secondary)' }}>
                         Row selection
                       </span>
                       <SegmentedControl
@@ -760,7 +760,7 @@ export function SettingsModal({
                     title="Folder icons"
                     action={
                       prefs.pairFolderTint ? (
-                        <span className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                        <span className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
                           {pairedStyleLabel} · {pairedTintLabel}
                         </span>
                       ) : undefined
@@ -778,7 +778,7 @@ export function SettingsModal({
                             onClick={() =>
                               onUpdatePrefs({ ...prefs, folderStyle: fs.id, pairFolderTint: false })
                             }
-                            className="group gf-press gf-focus py-[10px] px-[4px] rounded-[10px] flex flex-col items-center gap-[6px] text-[11px] cursor-pointer transition-colors"
+                            className="group gf-press gf-focus py-[10px] px-[4px] rounded-[10px] flex flex-col items-center gap-[6px] text-[12px] cursor-pointer transition-colors"
                             style={{
                               background: active ? 'var(--bg-raised)' : 'var(--bg-card)',
                               color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
@@ -838,14 +838,14 @@ export function SettingsModal({
                     <button
                       type="button"
                       onClick={() => setShowAdvancedSurface((v) => !v)}
-                      className="gf-focus w-full px-[14px] h-[40px] flex items-center justify-between bg-transparent border-0 cursor-pointer text-[12.5px] hover:bg-[var(--bg-hover)] transition-colors"
+                      className="gf-focus w-full px-[14px] h-[40px] flex items-center justify-between bg-transparent border-0 cursor-pointer text-[13px] hover:bg-[var(--bg-hover)] transition-colors"
                       style={{
                         color: 'var(--text-primary)',
                         borderBottom: '1px solid var(--border)',
                       }}
                     >
                       <span>Surface & typography</span>
-                      <span className="flex items-center gap-[6px] text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                      <span className="flex items-center gap-[6px] text-[12px]" style={{ color: 'var(--text-muted)' }}>
                         <span>{showAdvancedSurface ? 'Hide' : `${prefs.surfaceContrast} · ${prefs.uiFont}`}</span>
                         <ChevronRight
                           size={14}
@@ -894,7 +894,7 @@ export function SettingsModal({
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-[12px]">
                           <div className="flex flex-col gap-[6px]">
-                            <span className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                            <span className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
                               Contrast
                             </span>
                             <SegmentedControl
@@ -908,7 +908,7 @@ export function SettingsModal({
                             />
                           </div>
                           <div className="flex flex-col gap-[6px]">
-                            <span className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                            <span className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
                               UI font
                             </span>
                             <SegmentedControl
@@ -925,14 +925,14 @@ export function SettingsModal({
                     <button
                       type="button"
                       onClick={() => setShowColorEditor((v) => !v)}
-                      className="gf-focus w-full px-[14px] h-[40px] flex items-center justify-between bg-transparent border-0 cursor-pointer text-[12.5px] hover:bg-[var(--bg-hover)] transition-colors"
+                      className="gf-focus w-full px-[14px] h-[40px] flex items-center justify-between bg-transparent border-0 cursor-pointer text-[13px] hover:bg-[var(--bg-hover)] transition-colors"
                       style={{
                         color: 'var(--text-primary)',
                         borderBottom: '1px solid var(--border)',
                       }}
                     >
                       <span>Custom colors & saved themes</span>
-                      <span className="flex items-center gap-[6px] text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                      <span className="flex items-center gap-[6px] text-[12px]" style={{ color: 'var(--text-muted)' }}>
                         <span>
                           {showColorEditor
                             ? 'Hide'
@@ -963,7 +963,7 @@ export function SettingsModal({
                             <button
                               type="button"
                               onClick={() => onUpdatePrefs({ ...prefs, customColors: {} })}
-                              className="gf-press gf-focus h-[24px] px-[8px] rounded-[6px] text-[11.5px] cursor-pointer border-0 flex items-center gap-[4px]"
+                              className="gf-press gf-focus h-[24px] px-[8px] rounded-[6px] text-[12px] cursor-pointer border-0 flex items-center gap-[4px]"
                               style={{ background: 'var(--bg-card)', color: 'var(--text-muted)' }}
                             >
                               <RotateCcw size={11} />
@@ -1007,7 +1007,7 @@ export function SettingsModal({
                                     className="w-[20px] h-[20px] rounded-[4px] cursor-pointer border-0 bg-transparent p-0"
                                   />
                                   <span
-                                    className="text-[11px] font-mono-num w-[56px] text-right uppercase"
+                                    className="text-[12px] font-code w-[56px] text-right uppercase"
                                     style={{
                                       color: override
                                         ? 'var(--text-primary)'
@@ -1122,14 +1122,14 @@ export function SettingsModal({
                     <button
                       type="button"
                       onClick={() => setShowTagsEditor((v) => !v)}
-                      className="gf-focus w-full px-[14px] h-[40px] flex items-center justify-between bg-transparent border-0 cursor-pointer text-[12.5px] hover:bg-[var(--bg-hover)] transition-colors"
+                      className="gf-focus w-full px-[14px] h-[40px] flex items-center justify-between bg-transparent border-0 cursor-pointer text-[13px] hover:bg-[var(--bg-hover)] transition-colors"
                       style={{
                         color: 'var(--text-primary)',
                         borderBottom: '1px solid var(--border)',
                       }}
                     >
                       <span>Label tags</span>
-                      <span className="flex items-center gap-[6px] text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                      <span className="flex items-center gap-[6px] text-[12px]" style={{ color: 'var(--text-muted)' }}>
                         <span>{showTagsEditor ? 'Hide' : `${prefs.customTags.length} tags`}</span>
                         <ChevronRight
                           size={14}
@@ -1218,11 +1218,11 @@ export function SettingsModal({
                     <button
                       type="button"
                       onClick={() => setShowPresetsPanel((v) => !v)}
-                      className="gf-focus w-full px-[14px] h-[40px] flex items-center justify-between bg-transparent border-0 cursor-pointer text-[12.5px] hover:bg-[var(--bg-hover)] transition-colors"
+                      className="gf-focus w-full px-[14px] h-[40px] flex items-center justify-between bg-transparent border-0 cursor-pointer text-[13px] hover:bg-[var(--bg-hover)] transition-colors"
                       style={{ color: 'var(--text-primary)' }}
                     >
                       <span>Import & export</span>
-                      <span className="flex items-center gap-[6px] text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                      <span className="flex items-center gap-[6px] text-[12px]" style={{ color: 'var(--text-muted)' }}>
                         <span>{showPresetsPanel ? 'Hide' : 'JSON'}</span>
                         <ChevronRight
                           size={14}
@@ -1419,19 +1419,19 @@ export function SettingsModal({
                           style={{ background: 'var(--accent)' }}
                         />
                         <FolderGlyph style={activeTheme?.folderStyle ?? prefs.folderStyle} size={18} />
-                        <span className="text-[12.5px]" style={{ color: 'var(--text-primary)' }}>
+                        <span className="text-[13px]" style={{ color: 'var(--text-primary)' }}>
                           Projects
                         </span>
-                        <span className="ml-auto text-[11px] font-mono-num" style={{ color: 'var(--text-muted)' }}>
+                        <span className="ml-auto text-[12px] font-mono-num" style={{ color: 'var(--text-muted)' }}>
                           14 items
                         </span>
                       </div>
                       <div className="h-[24px] px-[12px] flex items-center gap-[10px]">
                         <FolderGlyph style={activeTheme?.folderStyle ?? prefs.folderStyle} size={18} />
-                        <span className="text-[12.5px]" style={{ color: 'var(--text-secondary)' }}>
+                        <span className="text-[13px]" style={{ color: 'var(--text-secondary)' }}>
                           Documents
                         </span>
-                        <span className="ml-auto text-[11px] font-mono-num" style={{ color: 'var(--text-muted)' }}>
+                        <span className="ml-auto text-[12px] font-mono-num" style={{ color: 'var(--text-muted)' }}>
                           8 items
                         </span>
                       </div>
@@ -1557,12 +1557,12 @@ export function SettingsModal({
                     >
                       <Upload size={16} style={{ color: 'var(--text-muted)' }} />
                       <div className="flex flex-col">
-                        <span className="text-[12.5px]" style={{ color: 'var(--text-primary)' }}>
+                        <span className="text-[13px]" style={{ color: 'var(--text-primary)' }}>
                           {prefs.bgImageDataUrl
                             ? 'Drop a new image or click to replace'
                             : 'Drop an image here or click to browse'}
                         </span>
-                        <span className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                        <span className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
                           PNG, JPEG, or WebP · Max 3 MB · Stays behind files with blur and dim
                         </span>
                       </div>
@@ -1807,6 +1807,10 @@ export function SettingsModal({
                     onChange={(val) => onUpdatePrefs({ ...prefs, showStatusBar: val })}
                   />
                 </SettingsSection>
+
+                <SettingsSection title="Context menu">
+                  <ContextMenuCustomizer prefs={prefs} onUpdatePrefs={onUpdatePrefs} />
+                </SettingsSection>
               </>
             )}
 
@@ -1960,14 +1964,14 @@ export function SettingsModal({
                     className="min-h-[34px] px-[12px] py-[4px] rounded-[7px] flex items-center justify-between gap-[12px]"
                     style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}
                   >
-                    <span className="text-[12.5px]" style={{ color: 'var(--text-secondary)' }}>
+                    <span className="text-[13px]" style={{ color: 'var(--text-secondary)' }}>
                       {sc.label}
                     </span>
                     <div className="flex items-center gap-[4px] shrink-0">
                       {sc.keys.map((k) => (
                         <kbd
                           key={k}
-                          className="font-mono-num text-[11px] min-w-[22px] h-[20px] px-[5px] rounded-[4px] flex items-center justify-center"
+                          className="font-mono-num text-[12px] min-w-[22px] h-[20px] px-[5px] rounded-[4px] flex items-center justify-center"
                           style={{
                             background: 'var(--bg-raised)',
                             color: 'var(--text-secondary)',
@@ -1986,6 +1990,402 @@ export function SettingsModal({
         </div>
       </div>
     </ModalScrim>
+  );
+}
+
+function ContextMenuCustomizer({
+  prefs,
+  onUpdatePrefs,
+}: {
+  prefs: UiPreferences;
+  onUpdatePrefs: (next: UiPreferences) => void;
+}) {
+  const [mode, setMode] = useState<'bg' | 'file' | 'folder'>('bg');
+  const cm = prefs.contextMenu;
+  const menuW = cm.compactWidth ? 240 : 276;
+
+  const setCm = (patch: Partial<UiPreferences['contextMenu']>) =>
+    onUpdatePrefs({ ...prefs, contextMenu: { ...prefs.contextMenu, ...patch } });
+
+  const QuickCell = ({
+    icon,
+    label,
+  }: {
+    icon: React.ReactNode;
+    label: string;
+  }) => (
+    <div
+      className={`flex-1 ${cm.showQuickBarLabels ? 'h-[42px] gap-[3px]' : 'h-[30px]'} rounded-[6px] flex flex-col items-center justify-center`}
+      style={{ color: 'var(--text-secondary)' }}
+    >
+      {icon}
+      {cm.showQuickBarLabels && (
+        <span className="text-[10px] leading-none" style={{ color: 'var(--text-muted)' }}>
+          {label}
+        </span>
+      )}
+    </div>
+  );
+
+  const PreviewRow = ({
+    icon,
+    label,
+    shortcut,
+  }: {
+    icon: React.ReactNode;
+    label: string;
+    shortcut?: string;
+  }) => (
+    <div
+      className="h-[28px] px-[8px] rounded-[6px] flex items-center justify-between gap-[10px] text-[12px]"
+      style={{ color: 'var(--text-primary)' }}
+    >
+      <div className="flex items-center gap-[9px] min-w-0">
+        <span className="w-[15px] h-[15px] flex items-center justify-center shrink-0" style={{ color: 'var(--text-muted)' }}>
+          {icon}
+        </span>
+        <span className="truncate">{label}</span>
+      </div>
+      {cm.showShortcuts && shortcut && (
+        <kbd
+          className="font-mono-num text-[10px] leading-none px-[5px] py-[2px] rounded-[4px] shrink-0"
+          style={{
+            background: 'var(--bg-window)',
+            border: '1px solid var(--border)',
+            color: 'var(--text-muted)',
+          }}
+        >
+          {shortcut}
+        </kbd>
+      )}
+    </div>
+  );
+
+  return (
+    <div
+      className="p-[12px] rounded-[10px] flex flex-col items-center gap-[10px]"
+      style={{ background: 'var(--bg-window)', border: '1px solid var(--border)' }}
+    >
+      <div className="w-full flex items-center justify-between gap-[8px]">
+        <span className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+          Live preview
+        </span>
+        <div
+          className="flex items-center p-[2px] rounded-[6px] gap-[2px]"
+          style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}
+        >
+          {(
+            [
+              ['bg', 'Empty'],
+              ['file', 'File'],
+              ['folder', 'Folder'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setMode(id)}
+              className="gf-focus h-[22px] px-[8px] rounded-[4px] text-[12px] cursor-pointer border-0 transition-colors"
+              style={{
+                background: mode === id ? 'var(--bg-raised)' : 'transparent',
+                color: mode === id ? 'var(--text-primary)' : 'var(--text-muted)',
+                fontWeight: mode === id ? 500 : 400,
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div
+        className="p-[6px] rounded-[12px] flex flex-col gap-[2px] transition-[width] duration-150 max-w-full"
+        style={{
+          width: menuW,
+          background: 'var(--bg-card)',
+          border: '1px solid var(--border-strong)',
+          boxShadow: 'var(--shadow-float)',
+        }}
+      >
+        {mode === 'bg' ? (
+          <>
+            <div
+              className="flex items-center gap-[2px] px-[2px] pb-[6px] mb-[2px]"
+              style={{ borderBottom: '1px solid var(--border)' }}
+            >
+              <QuickCell icon={<ClipboardPaste size={14} strokeWidth={1.6} />} label="Paste" />
+              {cm.showClipboardHistory && (
+                <QuickCell icon={<Copy size={14} strokeWidth={1.6} />} label="History" />
+              )}
+              <QuickCell icon={<FolderPlus size={14} strokeWidth={1.6} />} label="New" />
+              <QuickCell icon={<RefreshCw size={14} strokeWidth={1.6} />} label="Refresh" />
+              {cm.showTerminal && (
+                <QuickCell icon={<SquareTerminal size={14} strokeWidth={1.6} />} label="Terminal" />
+              )}
+            </div>
+            {cm.showViewAndSort && (
+              <div className="px-[6px] py-[4px] flex flex-col gap-[7px]">
+                <div className="flex items-center justify-between">
+                  <span className="text-[12px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    View
+                  </span>
+                  <div
+                    className="flex items-center p-[2px] rounded-[6px] gap-[2px]"
+                    style={{ background: 'var(--bg-window)' }}
+                  >
+                    <span
+                      className="h-[20px] px-[7px] rounded-[4px] flex items-center gap-[4px] text-[12px]"
+                      style={{ background: 'var(--bg-raised)', color: 'var(--text-primary)' }}
+                    >
+                      <LayoutGrid size={11} /> Grid
+                    </span>
+                    <span
+                      className="h-[20px] px-[7px] rounded-[4px] flex items-center gap-[4px] text-[12px]"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      <List size={11} /> List
+                    </span>
+                  </div>
+                </div>
+                <div
+                  className="grid grid-cols-4 p-[2px] rounded-[6px] gap-[2px] text-[12px] text-center"
+                  style={{ background: 'var(--bg-window)', color: 'var(--text-muted)' }}
+                >
+                  <span
+                    className="py-[3px] rounded-[4px] font-medium"
+                    style={{ background: 'var(--bg-raised)', color: 'var(--text-primary)' }}
+                  >
+                    Name
+                  </span>
+                  <span className="py-[3px]">Date</span>
+                  <span className="py-[3px]">Size</span>
+                  <span className="py-[3px]">Type</span>
+                </div>
+              </div>
+            )}
+            {cm.showHiddenToggle && (
+              <div
+                className="h-[28px] px-[8px] flex items-center justify-between text-[12px]"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                <div className="flex items-center gap-[9px]">
+                  <Eye size={14} strokeWidth={1.6} style={{ color: 'var(--text-muted)' }} />
+                  <span>Hidden files</span>
+                </div>
+                <span
+                  className="w-[26px] h-[14px] rounded-full relative"
+                  style={{ background: 'var(--bg-window)', boxShadow: 'inset 0 0 0 1px var(--border-strong)' }}
+                >
+                  <span
+                    className="absolute top-[2px] left-[2px] w-[10px] h-[10px] rounded-full"
+                    style={{ background: 'var(--text-muted)' }}
+                  />
+                </span>
+              </div>
+            )}
+            <div
+              className="flex items-center gap-[4px] pt-[5px] mt-[2px] text-[12px]"
+              style={{ borderTop: '1px solid var(--border)', color: 'var(--text-secondary)' }}
+            >
+              <span className="flex-1 h-[24px] flex items-center justify-center gap-[5px]">
+                <Info size={12.5} /> Properties
+              </span>
+              <span className="w-px h-[14px]" style={{ background: 'var(--border)' }} />
+              <span className="flex-1 h-[24px] flex items-center justify-center gap-[5px]" style={{ color: 'var(--text-muted)' }}>
+                <SlidersHorizontal size={12.5} /> Customize
+              </span>
+            </div>
+          </>
+        ) : (
+          <>
+            <div
+              className="flex items-center gap-[2px] px-[2px] pb-[6px] mb-[2px]"
+              style={{ borderBottom: '1px solid var(--border)' }}
+            >
+              <QuickCell icon={<Scissors size={14} strokeWidth={1.6} />} label="Cut" />
+              <QuickCell icon={<Copy size={14} strokeWidth={1.6} />} label="Copy" />
+              <QuickCell icon={<Pencil size={14} strokeWidth={1.6} />} label="Rename" />
+              {mode === 'folder' ? (
+                <QuickCell icon={<Pin size={14} strokeWidth={1.6} />} label="Pin" />
+              ) : (
+                <QuickCell icon={<Share2 size={14} strokeWidth={1.6} />} label="Share" />
+              )}
+              <QuickCell icon={<Trash2 size={14} strokeWidth={1.6} />} label="Delete" />
+            </div>
+            <PreviewRow icon={<FolderOpen size={14} strokeWidth={1.6} />} label="Open" shortcut="Enter" />
+            {mode === 'file' ? (
+              <>
+                {cm.showOpenWith && (
+                  <PreviewRow icon={<FolderOpen size={14} strokeWidth={1.6} />} label="Open with…" />
+                )}
+                {cm.showQuickLook && (
+                  <PreviewRow icon={<Eye size={14} strokeWidth={1.6} />} label="Quick Look" shortcut="Space" />
+                )}
+              </>
+            ) : (
+              cm.showOpenInNewTab && (
+                <PreviewRow icon={<FolderPlus size={14} strokeWidth={1.6} />} label="Open in new tab" />
+              )
+            )}
+            {cm.showArchives && (
+              <PreviewRow icon={<FileArchive size={14} strokeWidth={1.6} />} label="Compress to ZIP" />
+            )}
+            <PreviewRow icon={<Copy size={14} strokeWidth={1.6} />} label="Copy as path" shortcut="Ctrl+Shift+C" />
+            {mode === 'file' && cm.showChecksums && (
+              <PreviewRow icon={<Hash size={14} strokeWidth={1.6} />} label="Copy SHA-256" />
+            )}
+            {mode === 'folder' && cm.showFolderSize && (
+              <PreviewRow icon={<Info size={14} strokeWidth={1.6} />} label="Calculate folder size" />
+            )}
+            {cm.showTags && (
+              <div className="h-[26px] px-[8px] flex items-center justify-between">
+                <span className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                  Tag
+                </span>
+                <div className="flex items-center gap-[5px]">
+                  {prefs.customTags.slice(0, 4).map((t) => (
+                    <span
+                      key={t.id}
+                      className="w-[11px] h-[11px] rounded-full"
+                      style={{ background: t.color }}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+            {mode === 'folder' && cm.showTerminal && (
+              <PreviewRow icon={<SquareTerminal size={14} strokeWidth={1.6} />} label="Open in Terminal" />
+            )}
+            {cm.showRevealInExplorer && (
+              <PreviewRow icon={<Folder size={14} strokeWidth={1.6} />} label="Reveal in Explorer" />
+            )}
+            <PreviewRow icon={<Info size={14} strokeWidth={1.6} />} label="Properties" shortcut="Alt+Enter" />
+          </>
+        )}
+      </div>
+
+      {/* Per-menu customization controls */}
+      <div className="w-full pt-[6px] flex flex-col gap-[10px]">
+        <div
+          className="grid grid-cols-1 sm:grid-cols-2 gap-[10px] pt-[8px]"
+          style={{ borderTop: '1px solid var(--border)' }}
+        >
+          {mode === 'bg' && (
+            <>
+              <ToggleRow
+                label="View & sort controls"
+                checked={cm.showViewAndSort}
+                onChange={(val) => setCm({ showViewAndSort: val })}
+              />
+              <ToggleRow
+                label="Clipboard history"
+                checked={cm.showClipboardHistory}
+                onChange={(val) => setCm({ showClipboardHistory: val })}
+              />
+              <ToggleRow
+                label="Hidden files toggle"
+                checked={cm.showHiddenToggle}
+                onChange={(val) => setCm({ showHiddenToggle: val })}
+              />
+              <ToggleRow
+                label="Open in Terminal"
+                checked={cm.showTerminal}
+                onChange={(val) => setCm({ showTerminal: val })}
+              />
+            </>
+          )}
+          {mode === 'file' && (
+            <>
+              <ToggleRow
+                label="Open with…"
+                checked={cm.showOpenWith}
+                onChange={(val) => setCm({ showOpenWith: val })}
+              />
+              <ToggleRow
+                label="Quick Look"
+                checked={cm.showQuickLook}
+                onChange={(val) => setCm({ showQuickLook: val })}
+              />
+              <ToggleRow
+                label="ZIP compress / extract"
+                checked={cm.showArchives}
+                onChange={(val) => setCm({ showArchives: val })}
+              />
+              <ToggleRow
+                label="SHA-256 checksum"
+                checked={cm.showChecksums}
+                onChange={(val) => setCm({ showChecksums: val })}
+              />
+              <ToggleRow
+                label="Color tags row"
+                checked={cm.showTags}
+                onChange={(val) => setCm({ showTags: val })}
+              />
+              <ToggleRow
+                label="Reveal in Explorer"
+                checked={cm.showRevealInExplorer}
+                onChange={(val) => setCm({ showRevealInExplorer: val })}
+              />
+            </>
+          )}
+          {mode === 'folder' && (
+            <>
+              <ToggleRow
+                label="Open in new tab"
+                checked={cm.showOpenInNewTab}
+                onChange={(val) => setCm({ showOpenInNewTab: val })}
+              />
+              <ToggleRow
+                label="ZIP compress"
+                checked={cm.showArchives}
+                onChange={(val) => setCm({ showArchives: val })}
+              />
+              <ToggleRow
+                label="Calculate folder size"
+                checked={cm.showFolderSize}
+                onChange={(val) => setCm({ showFolderSize: val })}
+              />
+              <ToggleRow
+                label="Color tags row"
+                checked={cm.showTags}
+                onChange={(val) => setCm({ showTags: val })}
+              />
+              <ToggleRow
+                label="Open in Terminal"
+                checked={cm.showTerminal}
+                onChange={(val) => setCm({ showTerminal: val })}
+              />
+              <ToggleRow
+                label="Reveal in Explorer"
+                checked={cm.showRevealInExplorer}
+                onChange={(val) => setCm({ showRevealInExplorer: val })}
+              />
+            </>
+          )}
+        </div>
+
+        <div
+          className="grid grid-cols-1 sm:grid-cols-3 gap-[10px] pt-[8px]"
+          style={{ borderTop: '1px solid var(--border)' }}
+        >
+          <ToggleRow
+            label="Quick bar labels"
+            checked={cm.showQuickBarLabels}
+            onChange={(val) => setCm({ showQuickBarLabels: val })}
+          />
+          <ToggleRow
+            label="Shortcut keycaps"
+            checked={cm.showShortcuts}
+            onChange={(val) => setCm({ showShortcuts: val })}
+          />
+          <ToggleRow
+            label="Compact width"
+            checked={cm.compactWidth}
+            onChange={(val) => setCm({ compactWidth: val })}
+          />
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -2107,7 +2507,7 @@ function SliderRow({
 }) {
   return (
     <div className="flex flex-col gap-[6px]">
-      <div className="flex items-center justify-between text-[12.5px]">
+      <div className="flex items-center justify-between text-[13px]">
         <span style={{ color: 'var(--text-primary)' }}>{label}</span>
         <span className="font-mono-num text-[12px]" style={{ color: 'var(--text-muted)' }}>
           {value}
@@ -2345,7 +2745,7 @@ export function BulkRenameModal({
             placeholder="Find…"
             value={find}
             onChange={(e) => setFind(e.target.value)}
-            className="h-[32px] px-[10px] rounded-[7px] text-[12.5px] outline-none"
+            className="h-[32px] px-[10px] rounded-[7px] text-[13px] outline-none"
             style={{
               background: 'var(--bg-card)',
               border: '1px solid var(--border)',
@@ -2356,7 +2756,7 @@ export function BulkRenameModal({
             placeholder="Replace with…"
             value={replace}
             onChange={(e) => setReplace(e.target.value)}
-            className="h-[32px] px-[10px] rounded-[7px] text-[12.5px] outline-none"
+            className="h-[32px] px-[10px] rounded-[7px] text-[13px] outline-none"
             style={{
               background: 'var(--bg-card)',
               border: '1px solid var(--border)',
@@ -2367,7 +2767,7 @@ export function BulkRenameModal({
             placeholder="Prefix…"
             value={prefix}
             onChange={(e) => setPrefix(e.target.value)}
-            className="h-[32px] px-[10px] rounded-[7px] text-[12.5px] outline-none"
+            className="h-[32px] px-[10px] rounded-[7px] text-[13px] outline-none"
             style={{
               background: 'var(--bg-card)',
               border: '1px solid var(--border)',
@@ -2378,7 +2778,7 @@ export function BulkRenameModal({
             placeholder="Suffix…"
             value={suffix}
             onChange={(e) => setSuffix(e.target.value)}
-            className="h-[32px] px-[10px] rounded-[7px] text-[12.5px] outline-none"
+            className="h-[32px] px-[10px] rounded-[7px] text-[13px] outline-none"
             style={{
               background: 'var(--bg-card)',
               border: '1px solid var(--border)',

@@ -71,7 +71,7 @@ export function DefaultExplorerBanner({
         <button
           type="button"
           onClick={onDontAskAgain}
-          className="gf-focus text-[11.5px] bg-transparent border-0 cursor-pointer px-[4px] py-[2px] rounded-[4px] hover:underline"
+          className="gf-focus text-[12px] bg-transparent border-0 cursor-pointer px-[4px] py-[2px] rounded-[4px] hover:underline"
           style={{ color: 'var(--text-muted)' }}
         >
           Don&apos;t ask again

@@ -1,17 +1,23 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use tauri::Emitter;
 
 const GITHUB_REPO: &str = "dagijosi/glidefiles";
 const USER_AGENT: &str = concat!("GlideFiles/", env!("CARGO_PKG_VERSION"));
 const MAX_AUTO_RETRIES: u32 = 3;
-const CHUNK_SIZE: usize = 64 * 1024;
+const CHUNK_SIZE: usize = 512 * 1024; // 512 KB read buffer
+const WRITER_BUF_SIZE: usize = 1024 * 1024; // 1 MB write buffer
+const META_FLUSH_INTERVAL: Duration = Duration::from_secs(4);
+const EMIT_INTERVAL: Duration = Duration::from_millis(150);
+const PARALLEL_THRESHOLD: u64 = 4 * 1024 * 1024; // >= 4 MB uses segmented download
+const PARALLEL_SEGMENTS: usize = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateReleaseInfo {
@@ -81,6 +87,9 @@ pub struct UpdaterManager {
     cancel_flag: Arc<AtomicBool>,
     running_flag: Arc<AtomicBool>,
     latest_release: Arc<Mutex<Option<UpdateReleaseInfo>>>,
+    release_etag: Arc<Mutex<Option<String>>>,
+    http_client: Arc<Mutex<Option<reqwest::blocking::Client>>>,
+    app_handle: Arc<Mutex<Option<tauri::AppHandle>>>,
 }
 
 impl Default for UpdaterManager {
@@ -92,7 +101,6 @@ impl Default for UpdaterManager {
 impl UpdaterManager {
     pub fn new() -> Self {
         let mut initial = UpdateStatusSnapshot::default();
-        // Detect any interrupted download from a previous session so the user can resume seamlessly.
         if let Some((meta, part_size)) = find_resumable_download() {
             initial.state = "paused".to_string();
             initial.version = Some(meta.version);
@@ -109,7 +117,32 @@ impl UpdaterManager {
             cancel_flag: Arc::new(AtomicBool::new(false)),
             running_flag: Arc::new(AtomicBool::new(false)),
             latest_release: Arc::new(Mutex::new(None)),
+            release_etag: Arc::new(Mutex::new(None)),
+            http_client: Arc::new(Mutex::new(None)),
+            app_handle: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn set_app_handle(&self, handle: tauri::AppHandle) {
+        if let Ok(mut guard) = self.app_handle.lock() {
+            *guard = Some(handle);
+        }
+    }
+
+    fn client(&self) -> Result<reqwest::blocking::Client, String> {
+        if let Ok(mut guard) = self.http_client.lock() {
+            if let Some(ref c) = *guard {
+                return Ok(c.clone());
+            }
+            let c = build_client(Duration::from_secs(20))?;
+            *guard = Some(c.clone());
+            return Ok(c);
+        }
+        build_client(Duration::from_secs(20))
+    }
+
+    fn emit_current(&self) {
+        emit_snapshot(&self.app_handle, &self.status);
     }
 
     pub fn get_status(&self) -> UpdateStatusSnapshot {
@@ -127,18 +160,51 @@ impl UpdaterManager {
                 s.message = Some("Checking GitHub releases…".to_string());
             }
         }
+        self.emit_current();
 
-        let client = build_client(Duration::from_secs(20))?;
+        let client = self.client()?;
         let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
-        let resp = client
+        let mut req = client
             .get(&url)
-            .header("Accept", "application/vnd.github+json")
-            .send()
-            .map_err(|e| {
-                let msg = format!("Could not reach GitHub: {e}");
-                self.set_error(&msg);
-                msg
-            })?;
+            .header("Accept", "application/vnd.github+json");
+
+        if let Ok(etag_guard) = self.release_etag.lock() {
+            if let Some(ref etag) = *etag_guard {
+                req = req.header("If-None-Match", etag);
+            }
+        }
+
+        let resp = req.send().map_err(|e| {
+            let msg = format!("Could not reach GitHub: {e}");
+            self.set_error(&msg);
+            msg
+        })?;
+
+        // Respect HTTP 304 Not Modified to stay well under GitHub API rate limits.
+        if resp.status().as_u16() == 304 {
+            if let Ok(lr) = self.latest_release.lock() {
+                if let Some(cached) = lr.clone() {
+                    if let Ok(mut s) = self.status.lock() {
+                        if !self.running_flag.load(Ordering::SeqCst) {
+                            s.version = Some(cached.version.clone());
+                            s.asset_name = Some(cached.asset_name.clone());
+                            s.total_bytes = cached.total_bytes;
+                            s.is_installer = cached.is_installer;
+                            s.error = None;
+                            if cached.has_update {
+                                s.state = "available".to_string();
+                                s.message = Some("Update ready to download.".to_string());
+                            } else {
+                                s.state = "up_to_date".to_string();
+                                s.message = Some("You are on the latest version.".to_string());
+                            }
+                        }
+                    }
+                    self.emit_current();
+                    return Ok(cached);
+                }
+            }
+        }
 
         if resp.status().as_u16() == 404 {
             let info = UpdateReleaseInfo {
@@ -149,7 +215,9 @@ impl UpdaterManager {
                 download_url: String::new(),
                 sha256_url: None,
                 total_bytes: 0,
-                release_notes: "No published GitHub releases yet. You are on the latest local build.".to_string(),
+                release_notes:
+                    "No published GitHub releases yet. You are on the latest local build."
+                        .to_string(),
                 html_url: format!("https://github.com/{GITHUB_REPO}/releases"),
                 is_installer: true,
             };
@@ -159,6 +227,7 @@ impl UpdaterManager {
                 s.message = Some("No published releases found yet.".to_string());
                 s.error = None;
             }
+            self.emit_current();
             return Ok(info);
         }
 
@@ -166,6 +235,17 @@ impl UpdaterManager {
             let msg = format!("GitHub returned HTTP {}", resp.status().as_u16());
             self.set_error(&msg);
             return Err(msg);
+        }
+
+        if let Some(etag) = resp
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string())
+        {
+            if let Ok(mut g) = self.release_etag.lock() {
+                *g = Some(etag);
+            }
         }
 
         let json: serde_json::Value = resp.json().map_err(|e| {
@@ -187,7 +267,9 @@ impl UpdaterManager {
         let assets = json["assets"].as_array().cloned().unwrap_or_default();
         let (asset_name, download_url, total_bytes, sha256_url, is_installer) =
             pick_best_asset(&assets).ok_or_else(|| {
-                let msg = "Latest GitHub release has no Windows installer or executable attached.".to_string();
+                let msg =
+                    "Latest GitHub release has no Windows installer or executable attached."
+                        .to_string();
                 self.set_error(&msg);
                 msg
             })?;
@@ -225,6 +307,7 @@ impl UpdaterManager {
                 }
             }
         }
+        self.emit_current();
 
         Ok(info)
     }
@@ -263,13 +346,23 @@ impl UpdaterManager {
             return Err("No update release selected. Check for updates first.".to_string());
         };
 
+        let client = match self.client() {
+            Ok(c) => c,
+            Err(e) => {
+                self.running_flag.store(false, Ordering::SeqCst);
+                self.set_error(&e);
+                return Err(e);
+            }
+        };
+
         let status = Arc::clone(&self.status);
         let pause_flag = Arc::clone(&self.pause_flag);
         let cancel_flag = Arc::clone(&self.cancel_flag);
         let running_flag = Arc::clone(&self.running_flag);
+        let app_handle = Arc::clone(&self.app_handle);
 
         thread::spawn(move || {
-            run_download_worker(release, status, pause_flag, cancel_flag);
+            run_download_worker(release, client, status, pause_flag, cancel_flag, app_handle);
             running_flag.store(false, Ordering::SeqCst);
         });
 
@@ -297,6 +390,7 @@ impl UpdaterManager {
             *s = UpdateStatusSnapshot::default();
             s.message = Some("Download cancelled and partial file cleared.".to_string());
         }
+        self.emit_current();
     }
 
     pub fn launch_installer(&self) -> Result<(), String> {
@@ -322,6 +416,22 @@ impl UpdaterManager {
             s.error = Some(msg.to_string());
             s.speed_bps = 0;
         }
+        self.emit_current();
+    }
+}
+
+fn emit_snapshot(
+    app_handle: &Arc<Mutex<Option<tauri::AppHandle>>>,
+    status: &Arc<Mutex<UpdateStatusSnapshot>>,
+) {
+    let snap = match status.lock() {
+        Ok(s) => s.clone(),
+        Err(_) => return,
+    };
+    if let Ok(guard) = app_handle.lock() {
+        if let Some(ref app) = *guard {
+            let _ = app.emit("update:status", snap);
+        }
     }
 }
 
@@ -329,6 +439,7 @@ fn build_client(connect_timeout: Duration) -> Result<reqwest::blocking::Client, 
     reqwest::blocking::Client::builder()
         .user_agent(USER_AGENT)
         .connect_timeout(connect_timeout)
+        .pool_max_idle_per_host(8)
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))
 }
@@ -441,9 +552,10 @@ fn fetch_expected_sha256(client: &reqwest::blocking::Client, sha_url: &str) -> O
 }
 
 fn compute_file_sha256(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path).map_err(|e| format!("Could not open file for verification: {e}"))?;
+    let mut file =
+        File::open(path).map_err(|e| format!("Could not open file for verification: {e}"))?;
     let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024];
+    let mut buf = vec![0u8; CHUNK_SIZE];
     loop {
         let n = file
             .read(&mut buf)
@@ -463,11 +575,173 @@ fn save_meta(path: &Path, meta: &DownloadMeta) {
     }
 }
 
+fn retry_delay(attempt: u32) -> Duration {
+    let base_ms = 1000u64.saturating_mul(1u64 << attempt.min(4));
+    let jitter_ms = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_millis())
+        .unwrap_or(0) as u64)
+        % 400;
+    Duration::from_millis(base_ms + jitter_ms)
+}
+
+/// Attempts a 4-way HTTP Range segmented download for fresh files >= 4 MB.
+/// Returns `Ok(true)` if all segments finished cleanly, `Ok(false)` to fall back to single stream.
+fn try_segmented_download(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    part_path: &Path,
+    total_bytes: u64,
+    status: &Arc<Mutex<UpdateStatusSnapshot>>,
+    pause_flag: &Arc<AtomicBool>,
+    cancel_flag: &Arc<AtomicBool>,
+    app_handle: &Arc<Mutex<Option<tauri::AppHandle>>>,
+) -> Result<bool, String> {
+    if total_bytes < PARALLEL_THRESHOLD {
+        return Ok(false);
+    }
+
+    // Quick HEAD probe to confirm server supports Range requests cleanly.
+    let head = match client.head(url).send() {
+        Ok(r) if r.status().is_success() => r,
+        _ => return Ok(false),
+    };
+    let accepts_ranges = head
+        .headers()
+        .get("accept-ranges")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.eq_ignore_ascii_case("bytes"))
+        .unwrap_or(false);
+    if !accepts_ranges {
+        return Ok(false);
+    }
+
+    // Pre-allocate destination file so segment workers write straight to disjoint byte offsets.
+    let prealloc = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(part_path)
+        .map_err(|e| format!("Could not pre-allocate download file: {e}"))?;
+    if prealloc.set_len(total_bytes).is_err() {
+        drop(prealloc);
+        let _ = std::fs::remove_file(part_path);
+        return Ok(false);
+    }
+    drop(prealloc);
+
+    let seg_size = total_bytes.div_ceil(PARALLEL_SEGMENTS as u64);
+    let downloaded_atomic = Arc::new(AtomicU64::new(0));
+    let failed_flag = Arc::new(AtomicBool::new(false));
+    let start_time = Instant::now();
+    let last_emit = Arc::new(Mutex::new(Instant::now() - EMIT_INTERVAL));
+
+    let mut handles = Vec::with_capacity(PARALLEL_SEGMENTS);
+    for seg_idx in 0..PARALLEL_SEGMENTS {
+        let start = seg_idx as u64 * seg_size;
+        if start >= total_bytes {
+            break;
+        }
+        let end = (start + seg_size - 1).min(total_bytes - 1);
+        let client_c = client.clone();
+        let url_c = url.to_string();
+        let part_c = part_path.to_path_buf();
+        let downloaded_c = Arc::clone(&downloaded_atomic);
+        let failed_c = Arc::clone(&failed_flag);
+        let pause_c = Arc::clone(pause_flag);
+        let cancel_c = Arc::clone(cancel_flag);
+        let status_c = Arc::clone(status);
+        let app_c = Arc::clone(app_handle);
+        let last_emit_c = Arc::clone(&last_emit);
+
+        handles.push(thread::spawn(move || -> Result<(), String> {
+            let mut resp = client_c
+                .get(&url_c)
+                .header("Range", format!("bytes={start}-{end}"))
+                .send()
+                .map_err(|e| e.to_string())?;
+            if resp.status().as_u16() != 206 {
+                return Err(format!("Unexpected status {}", resp.status().as_u16()));
+            }
+
+            let mut file = OpenOptions::new()
+                .write(true)
+                .open(&part_c)
+                .map_err(|e| e.to_string())?;
+            file.seek(SeekFrom::Start(start))
+                .map_err(|e| e.to_string())?;
+
+            let mut writer = BufWriter::with_capacity(WRITER_BUF_SIZE, file);
+            let mut buf = vec![0u8; CHUNK_SIZE];
+            let mut written = 0u64;
+            let expected = end - start + 1;
+
+            loop {
+                if pause_c.load(Ordering::SeqCst)
+                    || cancel_c.load(Ordering::SeqCst)
+                    || failed_c.load(Ordering::SeqCst)
+                {
+                    let _ = writer.flush();
+                    return Err("Interrupted".to_string());
+                }
+                let n = resp.read(&mut buf).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                writer.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+                written += n as u64;
+                let total_dl = downloaded_c.fetch_add(n as u64, Ordering::Relaxed) + n as u64;
+
+                if let Ok(mut last) = last_emit_c.lock() {
+                    if last.elapsed() >= EMIT_INTERVAL {
+                        *last = Instant::now();
+                        let elapsed = start_time.elapsed().as_secs_f64().max(0.05);
+                        let bps = (total_dl as f64 / elapsed) as u64;
+                        if let Ok(mut s) = status_c.lock() {
+                            s.downloaded_bytes = total_dl;
+                            s.total_bytes = total_bytes;
+                            s.speed_bps = bps;
+                            s.has_partial = false;
+                        }
+                        emit_snapshot(&app_c, &status_c);
+                    }
+                }
+            }
+            writer.flush().map_err(|e| e.to_string())?;
+            if written != expected {
+                return Err(format!("Segment incomplete ({written}/{expected})"));
+            }
+            Ok(())
+        }));
+    }
+
+    let mut all_ok = true;
+    for h in handles {
+        match h.join() {
+            Ok(Ok(())) => {}
+            _ => {
+                failed_flag.store(true, Ordering::SeqCst);
+                all_ok = false;
+            }
+        }
+    }
+
+    if !all_ok {
+        // Remove incomplete sparse file so fallback single-stream starts cleanly.
+        let _ = std::fs::remove_file(part_path);
+        return Ok(false);
+    }
+
+    Ok(true)
+}
+
 fn run_download_worker(
     release: UpdateReleaseInfo,
+    client: reqwest::blocking::Client,
     status: Arc<Mutex<UpdateStatusSnapshot>>,
     pause_flag: Arc<AtomicBool>,
     cancel_flag: Arc<AtomicBool>,
+    app_handle: Arc<Mutex<Option<tauri::AppHandle>>>,
 ) {
     let dir = match updates_dir() {
         Ok(d) => d,
@@ -476,6 +750,7 @@ fn run_download_worker(
                 s.state = "error".to_string();
                 s.error = Some(e);
             }
+            emit_snapshot(&app_handle, &status);
             return;
         }
     };
@@ -486,6 +761,7 @@ fn run_download_worker(
             s.state = "error".to_string();
             s.error = Some("Invalid asset filename from GitHub release.".to_string());
         }
+        emit_snapshot(&app_handle, &status);
         return;
     }
 
@@ -509,22 +785,54 @@ fn run_download_worker(
             is_installer: release.is_installer,
         });
 
-    let client = match build_client(Duration::from_secs(20)) {
-        Ok(c) => c,
-        Err(e) => {
-            if let Ok(mut s) = status.lock() {
-                s.state = "error".to_string();
-                s.error = Some(e);
-            }
-            return;
-        }
-    };
-
     // Fetch SHA-256 hash upfront if the release publishes a .sha256 file.
     if meta.expected_sha256.is_none() {
         if let Some(ref sha_url) = meta.sha256_url {
             meta.expected_sha256 = fetch_expected_sha256(&client, sha_url);
             save_meta(&meta_path, &meta);
+        }
+    }
+
+    // Track inline SHA-256 hash for fresh single-stream downloads to avoid re-reading disk.
+    let mut inline_sha_hex: Option<String> = None;
+
+    let initial_existing = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+    if initial_existing == 0 && meta.total_bytes >= PARALLEL_THRESHOLD {
+        if let Ok(mut s) = status.lock() {
+            s.state = "downloading".to_string();
+            s.version = Some(meta.version.clone());
+            s.asset_name = Some(clean_name.clone());
+            s.downloaded_bytes = 0;
+            s.total_bytes = meta.total_bytes;
+            s.has_partial = false;
+            s.is_installer = meta.is_installer;
+            s.error = None;
+            s.message = Some("Downloading update (accelerated)…".to_string());
+        }
+        emit_snapshot(&app_handle, &status);
+
+        if let Ok(true) = try_segmented_download(
+            &client,
+            &meta.download_url,
+            &part_path,
+            meta.total_bytes,
+            &status,
+            &pause_flag,
+            &cancel_flag,
+            &app_handle,
+        ) {
+            meta.downloaded_bytes = meta.total_bytes;
+            save_meta(&meta_path, &meta);
+            finalize_and_verify(
+                &part_path,
+                &meta_path,
+                &final_path,
+                &meta,
+                inline_sha_hex.as_deref(),
+                &status,
+                &app_handle,
+            );
+            return;
         }
     }
 
@@ -544,6 +852,7 @@ fn run_download_worker(
                     s.has_partial = offset > 0;
                     s.message = Some("Paused. Your progress is saved.".to_string());
                 }
+                emit_snapshot(&app_handle, &status);
             }
             return;
         }
@@ -565,6 +874,7 @@ fn run_download_worker(
                 Some("Downloading update…".to_string())
             };
         }
+        emit_snapshot(&app_handle, &status);
 
         let mut req = client.get(&meta.download_url);
         if existing_len > 0 {
@@ -584,7 +894,8 @@ fn run_download_worker(
                             "Network issue ({e}). Retrying ({attempt}/{MAX_AUTO_RETRIES})…"
                         ));
                     }
-                    thread::sleep(Duration::from_secs(u64::from(attempt) * 2));
+                    emit_snapshot(&app_handle, &status);
+                    thread::sleep(retry_delay(attempt));
                     continue;
                 }
                 let offset = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
@@ -598,6 +909,7 @@ fn run_download_worker(
                         "Network paused download: {e}. Progress is saved — click Resume to continue."
                     ));
                 }
+                emit_snapshot(&app_handle, &status);
                 return;
             }
         };
@@ -609,7 +921,7 @@ fn run_download_worker(
             .and_then(|v| v.to_str().ok())
             .map(|s| s.to_string());
 
-        let (mut file, mut downloaded) = if code == 206 {
+        let (file, mut downloaded, mut inline_hasher) = if code == 206 {
             let mut f = match OpenOptions::new().create(true).append(true).open(&part_path) {
                 Ok(f) => f,
                 Err(e) => {
@@ -617,11 +929,12 @@ fn run_download_worker(
                         s.state = "error".to_string();
                         s.error = Some(format!("Could not open partial file: {e}"));
                     }
+                    emit_snapshot(&app_handle, &status);
                     return;
                 }
             };
             let _ = f.seek(SeekFrom::End(0));
-            (f, existing_len)
+            (f, existing_len, None)
         } else if code == 200 {
             if let Some(cl) = resp.content_length() {
                 meta.total_bytes = cl;
@@ -636,12 +949,16 @@ fn run_download_worker(
                         s.state = "error".to_string();
                         s.error = Some(format!("Could not create download file: {e}"));
                     }
+                    emit_snapshot(&app_handle, &status);
                     return;
                 }
             };
-            (f, 0u64)
-        } else if code == 416 && existing_len > 0 && meta.total_bytes > 0 && existing_len >= meta.total_bytes {
-            // Already completely downloaded! Proceed straight to integrity verification.
+            (f, 0u64, Some(Sha256::new()))
+        } else if code == 416
+            && existing_len > 0
+            && meta.total_bytes > 0
+            && existing_len >= meta.total_bytes
+        {
             break;
         } else {
             if let Ok(mut s) = status.lock() {
@@ -649,6 +966,7 @@ fn run_download_worker(
                 s.has_partial = existing_len > 0;
                 s.error = Some(format!("Server returned HTTP {code}. You can resume later."));
             }
+            emit_snapshot(&app_handle, &status);
             return;
         };
 
@@ -657,16 +975,17 @@ fn run_download_worker(
         }
         save_meta(&meta_path, &meta);
 
+        let mut writer = BufWriter::with_capacity(WRITER_BUF_SIZE, file);
         let mut reader = resp;
         let mut buf = vec![0u8; CHUNK_SIZE];
         let mut last_tick = Instant::now();
+        let mut last_meta_save = Instant::now();
         let mut bytes_since_tick = 0u64;
-        let mut flush_counter = 0u32;
         let mut stream_err = None;
 
         loop {
             if pause_flag.load(Ordering::SeqCst) || cancel_flag.load(Ordering::SeqCst) {
-                let _ = file.flush();
+                let _ = writer.flush();
                 meta.downloaded_bytes = downloaded;
                 save_meta(&meta_path, &meta);
                 if !cancel_flag.load(Ordering::SeqCst) {
@@ -678,6 +997,7 @@ fn run_download_worker(
                         s.has_partial = downloaded > 0;
                         s.message = Some("Paused. Your progress is saved.".to_string());
                     }
+                    emit_snapshot(&app_handle, &status);
                 }
                 return;
             }
@@ -685,22 +1005,26 @@ fn run_download_worker(
             match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
-                    if let Err(e) = file.write_all(&buf[..n]) {
+                    if let Err(e) = writer.write_all(&buf[..n]) {
                         stream_err = Some(format!("Disk write error: {e}"));
                         break;
                     }
+                    if let Some(ref mut hasher) = inline_hasher {
+                        hasher.update(&buf[..n]);
+                    }
                     downloaded += n as u64;
                     bytes_since_tick += n as u64;
-                    flush_counter += 1;
                     attempt = 0;
 
-                    if flush_counter >= 16 {
-                        let _ = file.flush();
-                        flush_counter = 0;
+                    if last_meta_save.elapsed() >= META_FLUSH_INTERVAL {
+                        let _ = writer.flush();
+                        meta.downloaded_bytes = downloaded;
+                        save_meta(&meta_path, &meta);
+                        last_meta_save = Instant::now();
                     }
 
                     let elapsed = last_tick.elapsed();
-                    if elapsed >= Duration::from_millis(200) {
+                    if elapsed >= EMIT_INTERVAL {
                         let bps = (bytes_since_tick as f64 / elapsed.as_secs_f64()) as u64;
                         last_tick = Instant::now();
                         bytes_since_tick = 0;
@@ -710,6 +1034,7 @@ fn run_download_worker(
                             s.speed_bps = bps;
                             s.has_partial = true;
                         }
+                        emit_snapshot(&app_handle, &status);
                     }
                 }
                 Err(e) => {
@@ -719,7 +1044,7 @@ fn run_download_worker(
             }
         }
 
-        let _ = file.flush();
+        let _ = writer.flush();
         meta.downloaded_bytes = downloaded;
         save_meta(&meta_path, &meta);
 
@@ -732,7 +1057,8 @@ fn run_download_worker(
                         "Connection interrupted. Resuming ({attempt}/{MAX_AUTO_RETRIES})…"
                     ));
                 }
-                thread::sleep(Duration::from_secs(u64::from(attempt) * 2));
+                emit_snapshot(&app_handle, &status);
+                thread::sleep(retry_delay(attempt));
                 continue;
             }
             if let Ok(mut s) = status.lock() {
@@ -745,20 +1071,45 @@ fn run_download_worker(
                     "Download paused due to network error: {err}. Click Resume to continue from where it stopped."
                 ));
             }
+            emit_snapshot(&app_handle, &status);
             return;
         }
 
+        if let Some(hasher) = inline_hasher {
+            let digest = hasher.finalize();
+            inline_sha_hex = Some(digest.iter().map(|b| format!("{b:02x}")).collect());
+        }
         break;
     }
 
-    // Verify integrity before marking ready so a corrupted file is never launched.
+    finalize_and_verify(
+        &part_path,
+        &meta_path,
+        &final_path,
+        &meta,
+        inline_sha_hex.as_deref(),
+        &status,
+        &app_handle,
+    );
+}
+
+fn finalize_and_verify(
+    part_path: &Path,
+    meta_path: &Path,
+    final_path: &Path,
+    meta: &DownloadMeta,
+    inline_sha_hex: Option<&str>,
+    status: &Arc<Mutex<UpdateStatusSnapshot>>,
+    app_handle: &Arc<Mutex<Option<tauri::AppHandle>>>,
+) {
     if let Ok(mut s) = status.lock() {
         s.state = "verifying".to_string();
         s.speed_bps = 0;
         s.message = Some("Verifying file integrity (SHA-256)…".to_string());
     }
+    emit_snapshot(app_handle, status);
 
-    let final_size = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+    let final_size = std::fs::metadata(part_path).map(|m| m.len()).unwrap_or(0);
     if meta.total_bytes > 0 && final_size != meta.total_bytes {
         if let Ok(mut s) = status.lock() {
             s.state = "paused".to_string();
@@ -770,15 +1121,20 @@ fn run_download_worker(
                 meta.total_bytes
             ));
         }
+        emit_snapshot(app_handle, status);
         return;
     }
 
     if let Some(ref expected) = meta.expected_sha256 {
-        match compute_file_sha256(&part_path) {
+        let computed = match inline_sha_hex {
+            Some(hex) => Ok(hex.to_string()),
+            None => compute_file_sha256(part_path),
+        };
+        match computed {
             Ok(actual) if actual.eq_ignore_ascii_case(expected) => {}
             Ok(_) => {
-                let _ = std::fs::remove_file(&part_path);
-                let _ = std::fs::remove_file(&meta_path);
+                let _ = std::fs::remove_file(part_path);
+                let _ = std::fs::remove_file(meta_path);
                 if let Ok(mut s) = status.lock() {
                     s.state = "error".to_string();
                     s.has_partial = false;
@@ -788,6 +1144,7 @@ fn run_download_worker(
                             .to_string(),
                     );
                 }
+                emit_snapshot(app_handle, status);
                 return;
             }
             Err(e) => {
@@ -795,22 +1152,24 @@ fn run_download_worker(
                     s.state = "error".to_string();
                     s.error = Some(e);
                 }
+                emit_snapshot(app_handle, status);
                 return;
             }
         }
     }
 
     if final_path.exists() {
-        let _ = std::fs::remove_file(&final_path);
+        let _ = std::fs::remove_file(final_path);
     }
-    if let Err(e) = std::fs::rename(&part_path, &final_path) {
+    if let Err(e) = std::fs::rename(part_path, final_path) {
         if let Ok(mut s) = status.lock() {
             s.state = "error".to_string();
             s.error = Some(format!("Could not finalize downloaded file: {e}"));
         }
+        emit_snapshot(app_handle, status);
         return;
     }
-    let _ = std::fs::remove_file(&meta_path);
+    let _ = std::fs::remove_file(meta_path);
 
     if let Ok(mut s) = status.lock() {
         s.state = "ready".to_string();
@@ -822,4 +1181,5 @@ fn run_download_worker(
         s.error = None;
         s.message = Some("Verified and ready to install.".to_string());
     }
+    emit_snapshot(app_handle, status);
 }

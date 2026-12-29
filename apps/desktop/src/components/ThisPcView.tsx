@@ -13,7 +13,7 @@ export function ThisPcView({ drives, onOpenDrive }: ThisPcViewProps) {
       className="h-full w-full overflow-y-auto px-[24px] py-[20px]"
       style={{ background: 'var(--bg-panel)' }}
     >
-      <div className="text-[12.5px] mb-[12px]" style={{ color: 'var(--text-secondary)' }}>
+      <div className="text-[13px] mb-[12px]" style={{ color: 'var(--text-secondary)' }}>
         Devices and drives
       </div>
       <div

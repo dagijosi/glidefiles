@@ -163,3 +163,70 @@ pub fn extract_zip(
     }
     Ok(())
 }
+
+/// Compresses one or more files/folders into a ZIP archive with progress & cancellation.
+pub fn create_zip(
+    sources: &[std::path::PathBuf],
+    dest_zip: &Path,
+    mut on_progress: impl FnMut(usize, usize, &str) -> bool,
+) -> Result<()> {
+    use zip::write::SimpleFileOptions;
+    use zip::CompressionMethod;
+
+    // Collect concrete file entries first so progress is accurate.
+    let mut files: Vec<(std::path::PathBuf, String)> = Vec::new();
+    for src in sources {
+        let Some(base_name) = src.file_name().map(|n| n.to_string_lossy().to_string()) else {
+            continue;
+        };
+        if src.is_dir() {
+            for entry in walkdir::WalkDir::new(src).follow_links(false) {
+                let Ok(entry) = entry else { continue };
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let Ok(rel) = entry.path().strip_prefix(src) else {
+                    continue;
+                };
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                files.push((entry.path().to_path_buf(), format!("{base_name}/{rel_str}")));
+            }
+        } else if src.is_file() {
+            files.push((src.clone(), base_name));
+        }
+    }
+
+    let part_path = dest_zip.with_extension("zip.gfpart");
+    let file = File::create(&part_path)?;
+    let mut zip = zip::ZipWriter::new(file);
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let total = files.len().max(1);
+
+    let res: Result<()> = (|| {
+        for (idx, (src_path, archive_name)) in files.iter().enumerate() {
+            if !on_progress(idx + 1, total, archive_name) {
+                anyhow::bail!("Compression cancelled");
+            }
+            zip.start_file(archive_name, opts)?;
+            let mut input = File::open(src_path)?;
+            io::copy(&mut input, &mut zip)?;
+        }
+        zip.finish()?;
+        Ok(())
+    })();
+
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&part_path);
+        return Err(e);
+    }
+
+    #[cfg(windows)]
+    if dest_zip.exists() {
+        let _ = std::fs::remove_file(dest_zip);
+    }
+    if let Err(e) = std::fs::rename(&part_path, dest_zip) {
+        let _ = std::fs::remove_file(&part_path);
+        return Err(e.into());
+    }
+    Ok(())
+}

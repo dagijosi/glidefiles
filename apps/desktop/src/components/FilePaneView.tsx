@@ -45,6 +45,7 @@ interface FilePaneViewProps {
   onSelect: (entry: FileEntry, ctrl: boolean, shift: boolean) => void;
   onOpen: (entry: FileEntry) => void;
   onContextMenu: (e: React.MouseEvent, entry: FileEntry) => void;
+  onBgContextMenu?: (e: React.MouseEvent) => void;
   onClearSelection: () => void;
 }
 
@@ -83,6 +84,7 @@ export function FilePaneView({
   onSelect,
   onOpen,
   onContextMenu,
+  onBgContextMenu,
   onClearSelection,
 }: FilePaneViewProps) {
   const displayLabel = (entry: FileEntry) => {
@@ -231,7 +233,7 @@ export function FilePaneView({
             border: '1px solid var(--border-strong)',
           }}
         >
-          <div className="flex items-center gap-[8px] text-[12.5px]">
+          <div className="flex items-center gap-[8px] text-[13px]">
             <Archive size={14} style={{ color: 'var(--accent)' }} />
             <span>Reading archive (read-only)</span>
           </div>
@@ -308,6 +310,11 @@ export function FilePaneView({
         onClick={(e) => {
           if (e.target === e.currentTarget) onClearSelection();
         }}
+        onContextMenu={(e) => {
+          if (e.defaultPrevented) return;
+          e.preventDefault();
+          onBgContextMenu?.(e);
+        }}
       >
         {error ? (
           <div className="p-[24px] text-[13px]" style={{ color: 'var(--danger)' }}>
@@ -327,7 +334,7 @@ export function FilePaneView({
                 >
                   {hasFilter ? <Search size={19} strokeWidth={1.5} /> : <Folder size={19} strokeWidth={1.5} />}
                 </div>
-                <div className="text-[13.5px]" style={{ color: 'var(--text-secondary)' }}>
+                <div className="text-[13px]" style={{ color: 'var(--text-secondary)' }}>
                   {hasFilter ? 'No results found' : 'This folder is empty'}
                 </div>
               </>
@@ -378,6 +385,7 @@ export function FilePaneView({
                   }}
                   onContextMenu={(e) => {
                     e.preventDefault();
+                    e.stopPropagation();
                     onContextMenu(e, entry);
                   }}
                   className={`gf-focus absolute left-[4px] right-[4px] px-[8px] flex items-center gap-[12px] rounded-[6px] cursor-pointer transition-colors ${isDraggedSource ? 'gf-drag-source' : ''}`}
@@ -514,6 +522,7 @@ export function FilePaneView({
                         }}
                         onContextMenu={(e) => {
                           e.preventDefault();
+                          e.stopPropagation();
                           onContextMenu(e, entry);
                         }}
                         className={`group gf-focus relative flex flex-col items-center rounded-[8px] px-[3px] pt-[4px] pb-[3px] cursor-pointer transition-colors shrink-0 ${isDraggedSource ? 'gf-drag-source' : ''}`}

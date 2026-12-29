@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
@@ -9,6 +9,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ClipboardPaste,
   Columns2,
   Copy,
   ExternalLink,
@@ -17,6 +18,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  Hash,
   Info,
   LayoutGrid,
   List,
@@ -29,6 +31,7 @@ import {
   PinOff,
   Plus,
   RefreshCw,
+  Scissors,
   Search,
   Settings,
   Share2,
@@ -57,6 +60,8 @@ import {
 import { PreviewPane } from './components/PreviewPane';
 import { Sidebar, type RecentItem } from './components/Sidebar';
 import { ThisPcView } from './components/ThisPcView';
+import { TransferManager } from './components/TransferManager';
+import { ClipboardHistoryPanel } from './components/ClipboardHistoryPanel';
 import {
   applyPreferencesCss,
   FOLDER_TINTS,
@@ -70,6 +75,7 @@ import {
 } from './preferences';
 import type {
   AppConfig,
+  ClipboardHistoryEntry,
   ContextMenuState,
   DriveInfo,
   FileEntry,
@@ -263,6 +269,18 @@ export default function App() {
   const [addressValue, setAddressValue] = useState('');
   const [preview, setPreview] = useState<PreviewContent | null>(null);
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+  const [bgCtxMenu, setBgCtxMenu] = useState<{ x: number; y: number; pane: 'left' | 'right' } | null>(null);
+  const [clipboardOpen, setClipboardOpen] = useState(false);
+  const [clipboardHistory, setClipboardHistory] = useState<ClipboardHistoryEntry[]>(() => {
+    try {
+      const raw = localStorage.getItem('glidefiles.clipboardHistory.v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.slice(0, 20) : [];
+    } catch {
+      return [];
+    }
+  });
   const [modal, setModal] = useState<
     | null
     | { type: 'cmd' }
@@ -285,7 +303,9 @@ export default function App() {
   const [dragAnnouncement, setDragAnnouncement] = useState('');
   const [osDropHover, setOsDropHover] = useState(false);
   const dragGhostRef = useRef<HTMLDivElement>(null);
+  const mainPaneRef = useRef<HTMLElement>(null);
   const dragPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const dragOutActiveRef = useRef(false);
   const dragHoverElRef = useRef<HTMLElement | null>(null);
   const dragFinishTimerRef = useRef<number | null>(null);
   const dragPendingRef = useRef<{
@@ -1087,6 +1107,33 @@ export default function App() {
       const active = dragActiveRef.current;
       if (!active) return;
 
+      // Hand off to native OS OLE drag-out when the pointer leaves the window bounds.
+      if (
+        !dragOutActiveRef.current &&
+        (e.clientX <= 4 ||
+          e.clientY <= 4 ||
+          e.clientX >= window.innerWidth - 4 ||
+          e.clientY >= window.innerHeight - 4)
+      ) {
+        dragOutActiveRef.current = true;
+        const paths = [...active.paths];
+        clearDropHover();
+        delete document.body.dataset.gfDrag;
+        dragActiveRef.current = null;
+        dragPendingRef.current = null;
+        setDragState(null);
+        api
+          .startExternalDrag(paths)
+          .then((outcome) => {
+            if (outcome === 'moved') refreshSide();
+          })
+          .catch(() => {})
+          .finally(() => {
+            dragOutActiveRef.current = false;
+          });
+        return;
+      }
+
       // 1:1 direct manipulation on compositor thread — zero React re-render per frame.
       positionGhost(e.clientX, e.clientY);
       updateDropTarget(e.clientX, e.clientY);
@@ -1303,6 +1350,8 @@ export default function App() {
           return;
         }
         if (ctxMenu) setCtxMenu(null);
+        else if (bgCtxMenu) setBgCtxMenu(null);
+        else if (clipboardOpen) setClipboardOpen(false);
         else if (modal) setModal(null);
         else if (addressEdit) setAddressEdit(false);
         return;
@@ -1315,20 +1364,26 @@ export default function App() {
       } else if (e.key === 'Tab' && config.dual_pane) {
         e.preventDefault();
         setActivePane((p) => (p === 'left' ? 'right' : 'left'));
+      } else if (ctrl && e.shiftKey && e.key.toLowerCase() === 'v') {
+        e.preventDefault();
+        setClipboardOpen((v) => !v);
       } else if (ctrl && e.key.toLowerCase() === 'c' && curTab && curTab.selectedPaths.size > 0) {
         e.preventDefault();
         const paths = Array.from(curTab.selectedPaths);
         setClipboard({ paths, isCut: false });
+        pushClipboardHistory(paths, false);
+        api.setOsClipboardFiles(paths, false).catch(() => {});
         showToast(`Copied ${paths.length} item(s)`);
       } else if (ctrl && e.key.toLowerCase() === 'x' && curTab && curTab.selectedPaths.size > 0) {
         e.preventDefault();
         const paths = Array.from(curTab.selectedPaths);
         setClipboard({ paths, isCut: true });
+        pushClipboardHistory(paths, true);
+        api.setOsClipboardFiles(paths, true).catch(() => {});
         showToast(`Cut ${paths.length} item(s)`);
-      } else if (ctrl && e.key.toLowerCase() === 'v' && clipboard && curTab && curTab.archiveInner === null) {
+      } else if (ctrl && e.key.toLowerCase() === 'v' && curTab && curTab.archiveInner === null) {
         e.preventDefault();
-        performDropTransfer(clipboard.paths, curTab.path, !clipboard.isCut);
-        if (clipboard.isCut) setClipboard(null);
+        performPasteInto(curTab.path);
       } else if (ctrl && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         performUndo();
@@ -1382,16 +1437,67 @@ export default function App() {
     showToast,
   ]);
 
+  const pushClipboardHistory = useCallback((paths: string[], isCut: boolean) => {
+    if (paths.length === 0) return;
+    const key = paths.join('\0');
+    setClipboardHistory((prev) => {
+      const filtered = prev.filter((item) => item.paths.join('\0') !== key);
+      const next: ClipboardHistoryEntry[] = [
+        {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          paths: [...paths],
+          isCut,
+          timestamp: Date.now(),
+        },
+        ...filtered,
+      ].slice(0, 20);
+      try {
+        localStorage.setItem('glidefiles.clipboardHistory.v1', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const performPasteInto = useCallback(
+    (destDir: string) => {
+      api
+        .getOsClipboardFiles()
+        .then((osClip) => {
+          if (osClip && osClip.paths.length > 0) {
+            performDropTransfer(osClip.paths, destDir, !osClip.is_cut);
+            if (osClip.is_cut) setClipboard(null);
+          } else if (clipboard && clipboard.paths.length > 0) {
+            performDropTransfer(clipboard.paths, destDir, !clipboard.isCut);
+            if (clipboard.isCut) setClipboard(null);
+          } else {
+            showToast('Clipboard has no files to paste', true);
+          }
+        })
+        .catch(() => {
+          if (clipboard && clipboard.paths.length > 0) {
+            performDropTransfer(clipboard.paths, destDir, !clipboard.isCut);
+            if (clipboard.isCut) setClipboard(null);
+          } else {
+            showToast('Clipboard has no files to paste', true);
+          }
+        });
+    },
+    [clipboard, performDropTransfer, showToast]
+  );
+
   // Close context menu / sort menu on outside click
   useEffect(() => {
-    if (!ctxMenu && !sortMenuOpen) return;
+    if (!ctxMenu && !bgCtxMenu && !sortMenuOpen) return;
     const close = () => {
       setCtxMenu(null);
+      setBgCtxMenu(null);
       setSortMenuOpen(false);
     };
     window.addEventListener('mousedown', close);
     return () => window.removeEventListener('mousedown', close);
-  }, [ctxMenu, sortMenuOpen]);
+  }, [ctxMenu, bgCtxMenu, sortMenuOpen]);
 
   const commands: CommandEntry[] = useMemo(
     () => [
@@ -1575,7 +1681,7 @@ export default function App() {
                       style={{ background: 'var(--accent)' }}
                     />
                   )}
-                  <span className="truncate text-[12.5px] flex-1">{title}</span>
+                  <span className="truncate text-[13px] flex-1">{title}</span>
                   {curTabs.length > 1 && (
                     <button
                       type="button"
@@ -1687,7 +1793,7 @@ export default function App() {
             }}
           >
             {isThisPc ? (
-              <div className="flex items-center gap-[7px] text-[12.5px]" style={{ color: 'var(--text-primary)' }}>
+              <div className="flex items-center gap-[7px] text-[13px]" style={{ color: 'var(--text-primary)' }}>
                 <Monitor size={14} style={{ color: 'var(--text-muted)' }} />
                 <span>This PC</span>
               </div>
@@ -1704,7 +1810,7 @@ export default function App() {
                     setAddressEdit(false);
                   }
                 }}
-                className="w-full h-full bg-transparent border-0 outline-none text-[12.5px]"
+                className="w-full h-full bg-transparent border-0 outline-none text-[13px]"
                 style={{ color: 'var(--text-primary)' }}
               />
             ) : (
@@ -1720,7 +1826,7 @@ export default function App() {
                           e.stopPropagation();
                           if (!isLast) navigate(seg.path, seg.archiveInner);
                         }}
-                        className="gf-focus px-[6px] h-[22px] rounded-[5px] text-[12.5px] bg-transparent border-0 cursor-pointer hover:bg-[var(--bg-raised)]"
+                        className="gf-focus px-[6px] h-[22px] rounded-[5px] text-[13px] bg-transparent border-0 cursor-pointer hover:bg-[var(--bg-raised)]"
                         style={{ color: isLast ? 'var(--text-primary)' : 'var(--text-secondary)' }}
                       >
                         {seg.label}
@@ -1802,7 +1908,7 @@ export default function App() {
               disabled={isThisPc}
               title="New folder (Ctrl+Shift+N)"
               onClick={() => setModal({ type: 'mkdir' })}
-              className="gf-press gf-focus h-[28px] px-[11px] rounded-[7px] flex items-center gap-[6px] text-[12.5px] font-medium cursor-pointer shrink-0 disabled:opacity-40 hover:bg-[var(--bg-raised)]"
+              className="gf-press gf-focus h-[28px] px-[11px] rounded-[7px] flex items-center gap-[6px] text-[13px] font-medium cursor-pointer shrink-0 disabled:opacity-40 hover:bg-[var(--bg-raised)]"
               style={{
                 background: 'var(--bg-card)',
                 border: '1px solid var(--border)',
@@ -1935,7 +2041,7 @@ export default function App() {
                           handleSort(currentSide, col);
                           setSortMenuOpen(false);
                         }}
-                        className="gf-focus w-full h-[28px] px-[10px] rounded-[5px] flex items-center justify-between text-[12.5px] cursor-pointer bg-transparent border-0 hover:bg-[var(--bg-hover)]"
+                        className="gf-focus w-full h-[28px] px-[10px] rounded-[5px] flex items-center justify-between text-[13px] cursor-pointer bg-transparent border-0 hover:bg-[var(--bg-hover)]"
                         style={{ color: active ? 'var(--text-primary)' : 'var(--text-secondary)' }}
                       >
                         <span>{label}</span>
@@ -2113,7 +2219,7 @@ export default function App() {
           />
         )}
 
-        <main className="flex-1 min-w-0 min-h-0 flex">
+        <main ref={mainPaneRef} className="flex-1 min-w-0 min-h-0 flex">
           {isThisPc ? (
             <ThisPcView drives={drives} onOpenDrive={(mp) => navigate(mp, null)} />
           ) : config.dual_pane ? (
@@ -2159,9 +2265,15 @@ export default function App() {
                   onSort={(c) => handleSort('left', c)}
                   onSelect={(e, ctrl, shift) => handleSelect('left', e, ctrl, shift)}
                   onOpen={(e) => openEntry(e, 'left')}
-                  onContextMenu={(ev, entry) =>
-                    setCtxMenu({ x: ev.clientX, y: ev.clientY, entry, pane: 'left' })
-                  }
+                  onContextMenu={(ev, entry) => {
+                    setBgCtxMenu(null);
+                    setCtxMenu({ x: ev.clientX, y: ev.clientY, entry, pane: 'left' });
+                  }}
+                  onBgContextMenu={(ev) => {
+                    setCtxMenu(null);
+                    setActivePane('left');
+                    setBgCtxMenu({ x: ev.clientX, y: ev.clientY, pane: 'left' });
+                  }}
                   onClearSelection={() =>
                     patchActiveTab((t) => ({ ...t, selectedPaths: new Set() }), 'left')
                   }
@@ -2207,9 +2319,15 @@ export default function App() {
                   onSort={(c) => handleSort('right', c)}
                   onSelect={(e, ctrl, shift) => handleSelect('right', e, ctrl, shift)}
                   onOpen={(e) => openEntry(e, 'right')}
-                  onContextMenu={(ev, entry) =>
-                    setCtxMenu({ x: ev.clientX, y: ev.clientY, entry, pane: 'right' })
-                  }
+                  onContextMenu={(ev, entry) => {
+                    setBgCtxMenu(null);
+                    setCtxMenu({ x: ev.clientX, y: ev.clientY, entry, pane: 'right' });
+                  }}
+                  onBgContextMenu={(ev) => {
+                    setCtxMenu(null);
+                    setActivePane('right');
+                    setBgCtxMenu({ x: ev.clientX, y: ev.clientY, pane: 'right' });
+                  }}
                   onClearSelection={() =>
                     patchActiveTab((t) => ({ ...t, selectedPaths: new Set() }), 'right')
                   }
@@ -2248,9 +2366,15 @@ export default function App() {
               onSort={(c) => handleSort('left', c)}
               onSelect={(e, ctrl, shift) => handleSelect('left', e, ctrl, shift)}
               onOpen={(e) => openEntry(e, 'left')}
-              onContextMenu={(ev, entry) =>
-                setCtxMenu({ x: ev.clientX, y: ev.clientY, entry, pane: 'left' })
-              }
+              onContextMenu={(ev, entry) => {
+                setBgCtxMenu(null);
+                setCtxMenu({ x: ev.clientX, y: ev.clientY, entry, pane: 'left' });
+              }}
+              onBgContextMenu={(ev) => {
+                setCtxMenu(null);
+                setActivePane('left');
+                setBgCtxMenu({ x: ev.clientX, y: ev.clientY, pane: 'left' });
+              }}
               onClearSelection={() =>
                 patchActiveTab((t) => ({ ...t, selectedPaths: new Set() }), 'left')
               }
@@ -2289,6 +2413,18 @@ export default function App() {
           <div className="flex items-center gap-[8px] shrink-0">
             <button
               type="button"
+              title="Clipboard history (Ctrl+Shift+V)"
+              onClick={() => setClipboardOpen((v) => !v)}
+              className="gf-focus h-[20px] px-[5px] rounded-[4px] flex items-center gap-[3px] bg-transparent border-0 cursor-pointer hover:bg-[var(--bg-hover)]"
+              style={{ color: clipboardHistory.length > 0 ? 'var(--accent)' : 'var(--text-muted)' }}
+            >
+              <ClipboardPaste size={12.5} />
+              {clipboardHistory.length > 0 && (
+                <span className="font-mono-num text-[12px]">{clipboardHistory.length}</span>
+              )}
+            </button>
+            <button
+              type="button"
               title="Undo (Ctrl+Z)"
               onClick={performUndo}
               className="gf-focus w-[20px] h-[20px] rounded-[4px] flex items-center justify-center bg-transparent border-0 cursor-pointer hover:bg-[var(--bg-hover)]"
@@ -2301,170 +2437,259 @@ export default function App() {
         </footer>
       )}
 
-      {/* Upgraded Context menu (Windows 11 inspired quick bar + grouped icon actions) */}
-      {ctxMenu && (
-        <div
-          role="menu"
-          className="gf-popover-enter fixed z-40 w-[238px] p-[5px] rounded-[10px] flex flex-col gap-[2px]"
-          style={{
-            left: Math.min(ctxMenu.x, window.innerWidth - 252),
-            top: Math.min(ctxMenu.y, window.innerHeight - 380),
-            background: 'var(--bg-card)',
-            border: '1px solid var(--border-strong)',
-            boxShadow: 'var(--shadow-float)',
-          }}
-          onMouseDown={(e) => e.stopPropagation()}
-        >
-          {/* Quick action icon bar */}
-          {!ctxMenu.entry.archive_root && (
-            <div
-              className="flex items-center justify-around px-[4px] py-[4px] mb-[2px]"
-              style={{ borderBottom: '1px solid var(--border)' }}
-            >
-              <button
-                type="button"
-                title="Rename (F2)"
-                onClick={() => {
-                  setModal({ type: 'rename', entry: ctxMenu.entry });
-                  setCtxMenu(null);
-                }}
-                className="gf-press gf-focus w-[34px] h-[28px] rounded-[6px] flex items-center justify-center bg-transparent border-0 cursor-pointer hover:bg-[var(--bg-raised)]"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                <Pencil size={14} />
-              </button>
-              <button
-                type="button"
-                title="Copy path"
-                onClick={() => {
-                  navigator.clipboard.writeText(ctxMenu.entry.path).catch(() => {});
-                  showToast('Path copied');
-                  setCtxMenu(null);
-                }}
-                className="gf-press gf-focus w-[34px] h-[28px] rounded-[6px] flex items-center justify-center bg-transparent border-0 cursor-pointer hover:bg-[var(--bg-raised)]"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                <Copy size={14} />
-              </button>
-              <button
-                type="button"
-                title="Duplicate"
-                onClick={() => {
-                  api
-                    .duplicateEntry(ctxMenu.entry.path)
-                    .then((name) => {
-                      showToast(`Duplicated as ${name}`);
-                      refreshSide();
-                    })
-                    .catch((e) => showToast(String(e), true));
-                  setCtxMenu(null);
-                }}
-                className="gf-press gf-focus w-[34px] h-[28px] rounded-[6px] flex items-center justify-center bg-transparent border-0 cursor-pointer hover:bg-[var(--bg-raised)]"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                <FolderPlus size={14} />
-              </button>
-              <button
-                type="button"
-                title="Share / Copy path"
-                onClick={() => {
-                  navigator.clipboard.writeText(ctxMenu.entry.path).catch(() => {});
-                  showToast('Copied path to share');
-                  setCtxMenu(null);
-                }}
-                className="gf-press gf-focus w-[34px] h-[28px] rounded-[6px] flex items-center justify-center bg-transparent border-0 cursor-pointer hover:bg-[var(--bg-raised)]"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                <Share2 size={14} />
-              </button>
-              <button
-                type="button"
-                title="Move to Trash (Del)"
-                onClick={() => {
-                  const targets = [ctxMenu.entry.path];
-                  if (config.confirm_delete) {
-                    setModal({ type: 'delete', paths: targets, permanent: false });
-                  } else {
-                    api
-                      .deleteEntries(targets, false)
-                      .then((m) => {
-                        showToast(m);
-                        refreshSide();
-                      })
-                      .catch((e) => showToast(errMsg(e), true));
-                  }
-                  setCtxMenu(null);
-                }}
-                className="gf-press gf-focus w-[34px] h-[28px] rounded-[6px] flex items-center justify-center bg-transparent border-0 cursor-pointer hover:bg-[var(--bg-raised)] hover:text-[var(--danger)]"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                <Trash2 size={14} />
-              </button>
-            </div>
-          )}
+      {/* Upgraded Context menu (Windows 11 style: distinct File vs Folder actions) */}
+      {ctxMenu && (() => {
+        const entry = ctxMenu.entry;
+        const isDir = entry.kind === 'dir';
+        const isArchive = entry.kind === 'archive';
+        const isPinned = config.bookmarks.some(
+          (b) => b.toLowerCase() === entry.path.toLowerCase()
+        );
+        const tab = ctxMenu.pane === 'left' ? leftTabs[leftIdx] : rightTabs[rightIdx];
+        const selectionPaths =
+          tab && tab.selectedPaths.has(entry.path) && tab.selectedPaths.size > 1
+            ? Array.from(tab.selectedPaths)
+            : [entry.path];
 
-          <MenuItem
-            icon={<FolderOpen size={14} />}
-            label="Open"
-            shortcut="Enter"
-            onClick={() => {
-              openEntry(ctxMenu.entry, ctxMenu.pane);
-              setCtxMenu(null);
-            }}
-          />
-          {!ctxMenu.entry.archive_root && ctxMenu.entry.kind !== 'dir' && (
+        const cm = prefs.contextMenu;
+        const menuWidth = cm.compactWidth ? 248 : 288;
+        const sc = (s: string) => (cm.showShortcuts ? s : undefined);
+        const ql = (s: string) => (cm.showQuickBarLabels ? s : undefined);
+
+        return (
+          <SmartContextMenu
+            x={ctxMenu.x}
+            y={ctxMenu.y}
+            width={menuWidth}
+            boundsEl={mainPaneRef.current}
+          >
+            {/* Quick action icon+label bar */}
+            {!entry.archive_root && (
+              <div
+                className="flex items-center justify-between gap-[2px] px-[2px] pb-[6px] mb-[2px]"
+                style={{ borderBottom: '1px solid var(--border)' }}
+              >
+                <QuickIconBtn
+                  title="Cut (Ctrl+X)"
+                  label={ql('Cut')}
+                  onClick={() => {
+                    setClipboard({ paths: selectionPaths, isCut: true });
+                    pushClipboardHistory(selectionPaths, true);
+                    api.setOsClipboardFiles(selectionPaths, true).catch(() => {});
+                    showToast(`Cut ${selectionPaths.length} item(s)`);
+                    setCtxMenu(null);
+                  }}
+                >
+                  <Scissors size={15} strokeWidth={1.6} />
+                </QuickIconBtn>
+                <QuickIconBtn
+                  title="Copy (Ctrl+C)"
+                  label={ql('Copy')}
+                  onClick={() => {
+                    setClipboard({ paths: selectionPaths, isCut: false });
+                    pushClipboardHistory(selectionPaths, false);
+                    api.setOsClipboardFiles(selectionPaths, false).catch(() => {});
+                    showToast(`Copied ${selectionPaths.length} item(s)`);
+                    setCtxMenu(null);
+                  }}
+                >
+                  <Copy size={15} strokeWidth={1.6} />
+                </QuickIconBtn>
+                <QuickIconBtn
+                  title="Rename (F2)"
+                  label={ql('Rename')}
+                  onClick={() => {
+                    setModal({ type: 'rename', entry });
+                    setCtxMenu(null);
+                  }}
+                >
+                  <Pencil size={15} strokeWidth={1.6} />
+                </QuickIconBtn>
+                {isDir ? (
+                  <QuickIconBtn
+                    title={isPinned ? 'Unpin from sidebar' : 'Pin to sidebar'}
+                    label={ql(isPinned ? 'Unpin' : 'Pin')}
+                    onClick={() => {
+                      togglePin(entry.path, entry.name);
+                      setCtxMenu(null);
+                    }}
+                  >
+                    {isPinned ? (
+                      <PinOff size={15} strokeWidth={1.6} />
+                    ) : (
+                      <Pin size={15} strokeWidth={1.6} />
+                    )}
+                  </QuickIconBtn>
+                ) : (
+                  <QuickIconBtn
+                    title="Copy path to share"
+                    label={ql('Share')}
+                    onClick={() => {
+                      navigator.clipboard.writeText(entry.path).catch(() => {});
+                      showToast('Copied path to share');
+                      setCtxMenu(null);
+                    }}
+                  >
+                    <Share2 size={15} strokeWidth={1.6} />
+                  </QuickIconBtn>
+                )}
+                <QuickIconBtn
+                  title="Delete (Del)"
+                  label={ql('Delete')}
+                  danger
+                  onClick={() => {
+                    if (config.confirm_delete) {
+                      setModal({ type: 'delete', paths: selectionPaths, permanent: false });
+                    } else {
+                      api
+                        .deleteEntries(selectionPaths, false)
+                        .then((m) => {
+                          showToast(m);
+                          refreshSide();
+                        })
+                        .catch((e) => showToast(errMsg(e), true));
+                    }
+                    setCtxMenu(null);
+                  }}
+                >
+                  <Trash2 size={15} strokeWidth={1.6} />
+                </QuickIconBtn>
+              </div>
+            )}
+
             <MenuItem
-              icon={<ExternalLink size={14} />}
-              label="Open with…"
+              icon={<FolderOpen size={15} strokeWidth={1.6} />}
+              label="Open"
+              shortcut={sc('Enter')}
               onClick={() => {
-                api
-                  .openWithDialog(ctxMenu.entry.path)
-                  .catch((e) => showToast(String(e), true));
+                openEntry(entry, ctxMenu.pane);
                 setCtxMenu(null);
               }}
             />
-          )}
-          <MenuItem
-            icon={<Eye size={14} />}
-            label="Quick Look"
-            shortcut="Space"
-            onClick={() => {
-              fetchPreview(ctxMenu.entry);
-              setModal({ type: 'quicklook' });
-              setCtxMenu(null);
-            }}
-          />
 
-          {!ctxMenu.entry.archive_root && (
-            <>
-              <div className="my-[3px] mx-[4px] h-px" style={{ background: 'var(--border)' }} />
-              <MenuItem
-                icon={<SquareTerminal size={14} />}
-                label="Open in Terminal"
-                onClick={() => {
-                  api
-                    .openTerminalHere(ctxMenu.entry.path)
-                    .catch((e) => showToast(String(e), true));
-                  setCtxMenu(null);
-                }}
-              />
-              <MenuItem
-                icon={<Folder size={14} />}
-                label="Reveal in Explorer"
-                onClick={() => {
-                  api
-                    .revealInExplorer(ctxMenu.entry.path)
-                    .catch((e) => showToast(String(e), true));
-                  setCtxMenu(null);
-                }}
-              />
-              {ctxMenu.entry.kind === 'dir' && (
-                <>
+            {/* File-only actions */}
+            {!isDir && !entry.archive_root && (
+              <>
+                {cm.showOpenWith && (
                   <MenuItem
-                    icon={<Info size={14} />}
+                    icon={<ExternalLink size={15} strokeWidth={1.6} />}
+                    label="Open with…"
+                    onClick={() => {
+                      api.openWithDialog(entry.path).catch((e) => showToast(String(e), true));
+                      setCtxMenu(null);
+                    }}
+                  />
+                )}
+                {cm.showQuickLook && (
+                  <MenuItem
+                    icon={<Eye size={15} strokeWidth={1.6} />}
+                    label="Quick Look"
+                    shortcut={sc('Space')}
+                    onClick={() => {
+                      fetchPreview(entry);
+                      setModal({ type: 'quicklook' });
+                      setCtxMenu(null);
+                    }}
+                  />
+                )}
+              </>
+            )}
+
+            {/* Folder-only actions */}
+            {isDir && !entry.archive_root && cm.showOpenInNewTab && (
+              <MenuItem
+                icon={<Plus size={15} strokeWidth={1.6} />}
+                label="Open in new tab"
+                onClick={() => {
+                  const newTabState = makeTab(entry.path);
+                  if (ctxMenu.pane === 'right') {
+                    setRightTabs((prev) => {
+                      const next = [...prev, newTabState];
+                      setRightIdx(next.length - 1);
+                      return next;
+                    });
+                  } else {
+                    setLeftTabs((prev) => {
+                      const next = [...prev, newTabState];
+                      setLeftIdx(next.length - 1);
+                      return next;
+                    });
+                  }
+                  setCtxMenu(null);
+                }}
+              />
+            )}
+
+            {!entry.archive_root && (
+              <>
+                <div className="my-[4px] mx-[4px] h-px" style={{ background: 'var(--border)' }} />
+
+                {cm.showArchives && isArchive && (
+                  <MenuItem
+                    icon={<FileArchive size={15} strokeWidth={1.6} />}
+                    label="Extract here"
+                    onClick={() => {
+                      api
+                        .extractZip(entry.path)
+                        .then((m) => {
+                          showToast(m);
+                          refreshSide();
+                        })
+                        .catch((e) => showToast(String(e), true));
+                      setCtxMenu(null);
+                    }}
+                  />
+                )}
+                {cm.showArchives && !entry.archive_inner && (
+                  <MenuItem
+                    icon={<FileArchive size={15} strokeWidth={1.6} />}
+                    label="Compress to ZIP"
+                    onClick={() => {
+                      api
+                        .compressToZip(selectionPaths)
+                        .then((m) => {
+                          showToast(m);
+                          refreshSide();
+                        })
+                        .catch((e) => showToast(String(e), true));
+                      setCtxMenu(null);
+                    }}
+                  />
+                )}
+                <MenuItem
+                  icon={<Copy size={15} strokeWidth={1.6} />}
+                  label="Copy as path"
+                  shortcut={sc('Ctrl+Shift+C')}
+                  onClick={() => {
+                    navigator.clipboard.writeText(entry.path).catch(() => {});
+                    showToast('Path copied');
+                    setCtxMenu(null);
+                  }}
+                />
+                {cm.showChecksums && !isDir && !entry.archive_inner && (
+                  <MenuItem
+                    icon={<Hash size={15} strokeWidth={1.6} />}
+                    label="Copy SHA-256"
+                    onClick={() => {
+                      const targetPath = entry.path;
+                      setCtxMenu(null);
+                      showToast('Computing SHA-256…');
+                      api
+                        .computeSha256(targetPath)
+                        .then((hash) => {
+                          navigator.clipboard?.writeText(hash).catch(() => {});
+                          showToast(`SHA-256 copied: ${hash.slice(0, 12)}…`);
+                        })
+                        .catch((e) => showToast(String(e), true));
+                    }}
+                  />
+                )}
+                {cm.showFolderSize && isDir && (
+                  <MenuItem
+                    icon={<Info size={15} strokeWidth={1.6} />}
                     label="Calculate folder size"
                     onClick={() => {
-                      const p = ctxMenu.entry.path;
+                      const p = entry.path;
                       showToast('Calculating folder size…');
                       api
                         .calculateFolderSize(p)
@@ -2473,127 +2698,427 @@ export default function App() {
                       setCtxMenu(null);
                     }}
                   />
+                )}
+                {curTab && curTab.selectedPaths.size > 1 && (
                   <MenuItem
-                    icon={
-                      config.bookmarks.some(
-                        (b) => b.toLowerCase() === ctxMenu.entry.path.toLowerCase()
-                      ) ? (
-                        <PinOff size={14} />
-                      ) : (
-                        <Pin size={14} />
-                      )
-                    }
-                    label={
-                      config.bookmarks.some(
-                        (b) => b.toLowerCase() === ctxMenu.entry.path.toLowerCase()
-                      )
-                        ? 'Unpin from sidebar'
-                        : 'Pin to sidebar'
-                    }
+                    icon={<Pencil size={15} strokeWidth={1.6} />}
+                    label={`Bulk rename (${curTab.selectedPaths.size})`}
                     onClick={() => {
-                      togglePin(ctxMenu.entry.path, ctxMenu.entry.name);
+                      const selected = curVisible.filter(
+                        (x) => curTab.selectedPaths.has(x.path) && !x.archive_root
+                      );
+                      if (selected.length > 0) setModal({ type: 'bulkrename', entries: selected });
                       setCtxMenu(null);
                     }}
                   />
-                </>
-              )}
-              {curTab && curTab.selectedPaths.size > 1 && (
+                )}
+
+                {cm.showTags && (
+                  <div
+                    className="flex items-center justify-between px-[8px] h-[30px]"
+                    title="Label tag"
+                  >
+                    <span className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                      Tag
+                    </span>
+                    <div className="flex items-center gap-[6px]">
+                      {prefs.customTags.map((tag) => {
+                        const active = prefs.fileTags[entry.path] === tag.id;
+                        return (
+                          <button
+                            key={tag.id}
+                            type="button"
+                            title={active ? `Remove ${tag.label} tag` : `Tag as ${tag.label}`}
+                            onClick={() => {
+                              toggleFileTag(entry.path, tag.id);
+                              setCtxMenu(null);
+                            }}
+                            className="gf-press w-[14px] h-[14px] rounded-full cursor-pointer border-0"
+                            style={{
+                              background: tag.color,
+                              outline: active ? '2px solid var(--text-primary)' : 'none',
+                              outlineOffset: 1.5,
+                            }}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="my-[4px] mx-[4px] h-px" style={{ background: 'var(--border)' }} />
+
+                {cm.showTerminal && isDir && (
+                  <MenuItem
+                    icon={<SquareTerminal size={15} strokeWidth={1.6} />}
+                    label="Open in Terminal"
+                    onClick={() => {
+                      api.openTerminalHere(entry.path).catch((e) => showToast(String(e), true));
+                      setCtxMenu(null);
+                    }}
+                  />
+                )}
+                {cm.showRevealInExplorer && (
+                  <MenuItem
+                    icon={<Folder size={15} strokeWidth={1.6} />}
+                    label="Reveal in Explorer"
+                    onClick={() => {
+                      api.revealInExplorer(entry.path).catch((e) => showToast(String(e), true));
+                      setCtxMenu(null);
+                    }}
+                  />
+                )}
+                {config.dual_pane && (
+                  <>
+                    <MenuItem
+                      icon={<Copy size={15} strokeWidth={1.6} />}
+                      label="Copy to other pane"
+                      shortcut="F5"
+                      onClick={() => {
+                        handleSelect(ctxMenu.pane, entry, false, false);
+                        copyOrMoveOther(false);
+                        setCtxMenu(null);
+                      }}
+                    />
+                    <MenuItem
+                      icon={<ExternalLink size={15} strokeWidth={1.6} />}
+                      label="Move to other pane"
+                      shortcut="F6"
+                      onClick={() => {
+                        handleSelect(ctxMenu.pane, entry, false, false);
+                        copyOrMoveOther(true);
+                        setCtxMenu(null);
+                      }}
+                    />
+                  </>
+                )}
                 <MenuItem
-                  icon={<Pencil size={14} />}
-                  label={`Bulk rename (${curTab.selectedPaths.size})`}
+                  icon={<Info size={15} strokeWidth={1.6} />}
+                  label="Properties"
+                  shortcut="Alt+Enter"
                   onClick={() => {
-                    const selected = curVisible.filter(
-                      (x) => curTab.selectedPaths.has(x.path) && !x.archive_root
-                    );
-                    if (selected.length > 0) setModal({ type: 'bulkrename', entries: selected });
+                    api.showProperties(entry.path).catch((e) => showToast(String(e), true));
                     setCtxMenu(null);
                   }}
                 />
+              </>
+            )}
+          </SmartContextMenu>
+        );
+      })()}
+
+      {/* Empty-body / Folder Background Context menu (compact icon bar + segmented controls) */}
+      {bgCtxMenu && curTab && (() => {
+        const cm = prefs.contextMenu;
+        const bgTab = bgCtxMenu.pane === 'left' ? leftTabs[leftIdx] : rightTabs[rightIdx];
+        const targetDir = bgTab?.path ?? curTab.path;
+        const curSort = bgTab?.sortCol ?? curTab.sortCol;
+        const curDir = bgTab?.sortDir ?? curTab.sortDir;
+        const canWrite = curTab.archiveInner === null;
+        const ql = (s: string) => (cm.showQuickBarLabels ? s : undefined);
+        return (
+          <SmartContextMenu
+            x={bgCtxMenu.x}
+            y={bgCtxMenu.y}
+            width={cm.compactWidth ? 248 : 284}
+            boundsEl={mainPaneRef.current}
+          >
+            {/* Top quick-action icon+label bar */}
+            <div
+              className="flex items-center gap-[2px] px-[2px] pt-[2px] pb-[8px]"
+              style={{ borderBottom: '1px solid var(--border)' }}
+            >
+              {canWrite && (
+                <>
+                  <QuickIconBtn
+                    title="Paste (Ctrl+V)"
+                    label={ql('Paste')}
+                    onClick={() => {
+                      performPasteInto(targetDir);
+                      setBgCtxMenu(null);
+                    }}
+                  >
+                    <ClipboardPaste size={15} strokeWidth={1.6} />
+                  </QuickIconBtn>
+                  {cm.showClipboardHistory && (
+                    <QuickIconBtn
+                      title="Clipboard history (Ctrl+Shift+V)"
+                      label={ql('History')}
+                      badge={clipboardHistory.length > 0 ? clipboardHistory.length : undefined}
+                      onClick={() => {
+                        setClipboardOpen(true);
+                        setBgCtxMenu(null);
+                      }}
+                    >
+                      <Copy size={15} strokeWidth={1.6} />
+                    </QuickIconBtn>
+                  )}
+                  <QuickIconBtn
+                    title="New folder (Ctrl+Shift+N)"
+                    label={ql('New')}
+                    onClick={() => {
+                      setModal({ type: 'mkdir' });
+                      setBgCtxMenu(null);
+                    }}
+                  >
+                    <FolderPlus size={15} strokeWidth={1.6} />
+                  </QuickIconBtn>
+                </>
               )}
-              <div
-                className="flex items-center justify-between px-[9px] h-[30px]"
-                title="Label tag"
+              <QuickIconBtn
+                title="Refresh (F5)"
+                label={ql('Refresh')}
+                onClick={() => {
+                  refreshSide();
+                  setBgCtxMenu(null);
+                }}
               >
-                <span className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                  Tag
-                </span>
-                <div className="flex items-center gap-[6px]">
-                  {prefs.customTags.map((tag) => {
-                    const active = prefs.fileTags[ctxMenu.entry.path] === tag.id;
-                    return (
-                      <button
-                        key={tag.id}
-                        type="button"
-                        title={active ? `Remove ${tag.label} tag` : `Tag as ${tag.label}`}
-                        onClick={() => {
-                          toggleFileTag(ctxMenu.entry.path, tag.id);
-                          setCtxMenu(null);
-                        }}
-                        className="gf-press w-[14px] h-[14px] rounded-full cursor-pointer border-0"
-                        style={{
-                          background: tag.color,
-                          outline: active ? '2px solid var(--text-primary)' : 'none',
-                          outlineOffset: 1.5,
-                        }}
-                      />
-                    );
-                  })}
+                <RefreshCw size={15} strokeWidth={1.6} />
+              </QuickIconBtn>
+              {cm.showTerminal && canWrite && (
+                <QuickIconBtn
+                  title="Open in Terminal"
+                  label={ql('Terminal')}
+                  onClick={() => {
+                    api.openTerminalHere(targetDir).catch((e) => showToast(String(e), true));
+                    setBgCtxMenu(null);
+                  }}
+                >
+                  <SquareTerminal size={15} strokeWidth={1.6} />
+                </QuickIconBtn>
+              )}
+            </div>
+
+            {cm.showViewAndSort && (
+              <div className="px-[8px] pt-[8px] pb-[4px] flex flex-col gap-[10px]">
+                {/* View row */}
+                <div className="flex items-center justify-between gap-[10px]">
+                  <span className="text-[12px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    View
+                  </span>
+                  <div
+                    className="flex items-center p-[2px] rounded-[7px] gap-[2px]"
+                    style={{ background: 'var(--bg-window)' }}
+                  >
+                    <button
+                      type="button"
+                      title="Grid view"
+                      aria-pressed={config.view_mode === 'grid'}
+                      onClick={() => {
+                        updateConfig({ ...config, view_mode: 'grid' });
+                        setBgCtxMenu(null);
+                      }}
+                      className="gf-focus h-[26px] px-[10px] rounded-[5px] flex items-center justify-center gap-[5px] text-[12px] cursor-pointer border-0 transition-colors"
+                      style={{
+                        background: config.view_mode === 'grid' ? 'var(--bg-raised)' : 'transparent',
+                        color: config.view_mode === 'grid' ? 'var(--text-primary)' : 'var(--text-muted)',
+                        boxShadow: config.view_mode === 'grid' ? 'inset 0 0 0 1px var(--border)' : 'none',
+                      }}
+                    >
+                      <LayoutGrid size={13} strokeWidth={1.6} />
+                      <span>Grid</span>
+                    </button>
+                    <button
+                      type="button"
+                      title="List view"
+                      aria-pressed={config.view_mode === 'list'}
+                      onClick={() => {
+                        updateConfig({ ...config, view_mode: 'list' });
+                        setBgCtxMenu(null);
+                      }}
+                      className="gf-focus h-[26px] px-[10px] rounded-[5px] flex items-center justify-center gap-[5px] text-[12px] cursor-pointer border-0 transition-colors"
+                      style={{
+                        background: config.view_mode === 'list' ? 'var(--bg-raised)' : 'transparent',
+                        color: config.view_mode === 'list' ? 'var(--text-primary)' : 'var(--text-muted)',
+                        boxShadow: config.view_mode === 'list' ? 'inset 0 0 0 1px var(--border)' : 'none',
+                      }}
+                    >
+                      <List size={13} strokeWidth={1.6} />
+                      <span>List</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Sort row */}
+                <div className="flex flex-col gap-[6px]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[12px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      Sort by
+                    </span>
+                    <button
+                      type="button"
+                      title="Toggle sort direction"
+                      onClick={() => {
+                        handleSort(bgCtxMenu.pane, curSort);
+                        setBgCtxMenu(null);
+                      }}
+                      className="gf-focus px-[6px] py-[2px] rounded-[5px] font-mono-num text-[12px] bg-transparent border-0 cursor-pointer transition-colors hover:bg-[var(--bg-hover)]"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {curDir === 'asc' ? 'Asc ↑' : 'Desc ↓'}
+                    </button>
+                  </div>
+                  <div
+                    className="grid grid-cols-4 p-[2px] rounded-[7px] gap-[2px]"
+                    style={{ background: 'var(--bg-window)' }}
+                  >
+                    {(
+                      [
+                        ['name', 'Name'],
+                        ['modified', 'Date'],
+                        ['size', 'Size'],
+                        ['type', 'Type'],
+                      ] as Array<[SortColumn, string]>
+                    ).map(([col, lbl]) => {
+                      const active = curSort === col;
+                      return (
+                        <button
+                          key={col}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => {
+                            handleSort(bgCtxMenu.pane, col);
+                            setBgCtxMenu(null);
+                          }}
+                          className="gf-focus h-[26px] rounded-[5px] text-[12px] cursor-pointer border-0 transition-colors"
+                          style={{
+                            background: active ? 'var(--bg-raised)' : 'transparent',
+                            color: active ? 'var(--text-primary)' : 'var(--text-muted)',
+                            boxShadow: active ? 'inset 0 0 0 1px var(--border)' : 'none',
+                            fontWeight: active ? 500 : 400,
+                          }}
+                        >
+                          {lbl}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
-              {ctxMenu.entry.kind === 'archive' && (
-                <MenuItem
-                  icon={<FileArchive size={14} />}
-                  label="Extract here"
-                  onClick={() => {
-                    api
-                      .extractZip(ctxMenu.entry.path)
-                      .then((m) => {
-                        showToast(m);
-                        refreshSide();
-                      })
-                      .catch((e) => showToast(String(e), true));
-                    setCtxMenu(null);
-                  }}
-                />
-              )}
-              {config.dual_pane && (
-                <>
-                  <MenuItem
-                    icon={<Copy size={14} />}
-                    label="Copy to other pane"
-                    shortcut="F5"
-                    onClick={() => {
-                      handleSelect(ctxMenu.pane, ctxMenu.entry, false, false);
-                      copyOrMoveOther(false);
-                      setCtxMenu(null);
-                    }}
-                  />
-                  <MenuItem
-                    icon={<ExternalLink size={14} />}
-                    label="Move to other pane"
-                    shortcut="F6"
-                    onClick={() => {
-                      handleSelect(ctxMenu.pane, ctxMenu.entry, false, false);
-                      copyOrMoveOther(true);
-                      setCtxMenu(null);
-                    }}
-                  />
-                </>
-              )}
-              <div className="my-[3px] mx-[4px] h-px" style={{ background: 'var(--border)' }} />
-              <MenuItem
-                icon={<Info size={14} />}
-                label="Properties"
+            )}
+
+            {/* Hidden files toggle switch row */}
+            {cm.showHiddenToggle && (
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={config.show_hidden}
                 onClick={() => {
-                  api
-                    .showProperties(ctxMenu.entry.path)
-                    .catch((e) => showToast(String(e), true));
-                  setCtxMenu(null);
+                  updateConfig({ ...config, show_hidden: !config.show_hidden });
+                  setBgCtxMenu(null);
                 }}
-              />
-            </>
-          )}
-        </div>
+                className="gf-focus w-full h-[34px] px-[8px] my-[2px] rounded-[7px] flex items-center justify-between gap-[10px] text-[13px] cursor-pointer bg-transparent border-0 transition-colors hover:bg-[var(--bg-hover)]"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                <div className="flex items-center gap-[9px]">
+                  <Eye size={15} strokeWidth={1.6} style={{ color: 'var(--text-muted)' }} />
+                  <span>Hidden files</span>
+                </div>
+                <span
+                  className="relative w-[30px] h-[16px] rounded-full transition-colors shrink-0"
+                  style={{
+                    background: config.show_hidden ? 'var(--accent)' : 'var(--bg-window)',
+                    boxShadow: config.show_hidden ? 'none' : 'inset 0 0 0 1px var(--border-strong)',
+                  }}
+                >
+                  <span
+                    className="absolute top-[2px] left-[2px] w-[12px] h-[12px] rounded-full transition-transform"
+                    style={{
+                      background: config.show_hidden ? 'var(--on-accent)' : 'var(--text-muted)',
+                      transform: config.show_hidden ? 'translateX(14px)' : 'translateX(0)',
+                    }}
+                  />
+                </span>
+              </button>
+            )}
+
+            <div
+              className="flex items-center gap-[4px] pt-[6px] mt-[2px]"
+              style={{ borderTop: '1px solid var(--border)' }}
+            >
+              {canWrite && (
+                <button
+                  type="button"
+                  title="Folder Properties"
+                  onClick={() => {
+                    api.showProperties(targetDir).catch((e) => showToast(String(e), true));
+                    setBgCtxMenu(null);
+                  }}
+                  className="gf-focus flex-1 h-[30px] px-[8px] rounded-[6px] flex items-center justify-center gap-[6px] text-[12px] cursor-pointer bg-transparent border-0 transition-colors hover:bg-[var(--bg-hover)] whitespace-nowrap"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  <Info size={13.5} strokeWidth={1.6} />
+                  <span>Properties</span>
+                </button>
+              )}
+              {canWrite && (
+                <div className="w-px h-[16px]" style={{ background: 'var(--border)' }} />
+              )}
+              <button
+                type="button"
+                title="Customize context menu"
+                onClick={() => {
+                  setModal({ type: 'settings' });
+                  setBgCtxMenu(null);
+                }}
+                className="gf-focus flex-1 h-[30px] px-[8px] rounded-[6px] flex items-center justify-center gap-[6px] text-[12px] cursor-pointer bg-transparent border-0 transition-colors hover:bg-[var(--bg-hover)] whitespace-nowrap"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <Settings size={13.5} strokeWidth={1.6} />
+                <span>Customize</span>
+              </button>
+            </div>
+          </SmartContextMenu>
+        );
+      })()}
+
+      {/* Multi-Clipboard History panel */}
+      {clipboardOpen && (
+        <ClipboardHistoryPanel
+          items={clipboardHistory}
+          canPasteHere={Boolean(curTab && curTab.archiveInner === null)}
+          onPasteItem={(entry) => {
+            if (!curTab || curTab.archiveInner !== null) return;
+            performDropTransfer(entry.paths, curTab.path, !entry.isCut);
+            if (entry.isCut) {
+              setClipboardHistory((prev) => {
+                const next = prev.filter((x) => x.id !== entry.id);
+                try {
+                  localStorage.setItem('glidefiles.clipboardHistory.v1', JSON.stringify(next));
+                } catch {
+                  // ignore
+                }
+                return next;
+              });
+            }
+            setClipboardOpen(false);
+          }}
+          onCopyToClipboard={(entry) => {
+            setClipboard({ paths: entry.paths, isCut: entry.isCut });
+            api.setOsClipboardFiles(entry.paths, entry.isCut).catch(() => {});
+            showToast(`Loaded ${entry.paths.length} item(s) to clipboard`);
+          }}
+          onRemoveItem={(id) => {
+            setClipboardHistory((prev) => {
+              const next = prev.filter((x) => x.id !== id);
+              try {
+                localStorage.setItem('glidefiles.clipboardHistory.v1', JSON.stringify(next));
+              } catch {
+                // ignore
+              }
+              return next;
+            });
+          }}
+          onClearAll={() => {
+            setClipboardHistory([]);
+            try {
+              localStorage.removeItem('glidefiles.clipboardHistory.v1');
+            } catch {
+              // ignore
+            }
+          }}
+          onClose={() => setClipboardOpen(false)}
+        />
       )}
 
       {/* Modals */}
@@ -2748,7 +3273,7 @@ export default function App() {
             >
               <Copy size={20} strokeWidth={1.6} />
             </div>
-            <div className="text-[14px] font-medium" style={{ color: 'var(--text-primary)' }}>
+            <div className="text-[15px] font-medium" style={{ color: 'var(--text-primary)' }}>
               Drop to copy into {curTab ? pathTitle(curTab.path, curTab.archiveInner) : 'folder'}
             </div>
           </div>
@@ -2774,11 +3299,14 @@ export default function App() {
         />
       )}
 
+      {/* Live Transfer Manager tray */}
+      <TransferManager />
+
       {/* Floating toast */}
       {toast && (
         <div
           onClick={() => setToast(null)}
-          className="gf-toast-enter fixed right-[18px] bottom-[40px] z-50 px-[14px] py-[9px] rounded-[9px] flex items-center gap-[8px] text-[12.5px] cursor-pointer"
+          className="gf-toast-enter fixed right-[18px] bottom-[40px] z-50 px-[14px] py-[9px] rounded-[9px] flex items-center gap-[8px] text-[13px] cursor-pointer"
           style={{
             background: 'var(--bg-raised)',
             border: '1px solid var(--border-strong)',
@@ -2794,6 +3322,118 @@ export default function App() {
           <span>{toast.message}</span>
         </div>
       )}
+    </div>
+  );
+}
+
+function SmartContextMenu({
+  x,
+  y,
+  width,
+  minWidth,
+  boundsEl,
+  children,
+}: {
+  x: number;
+  y: number;
+  width?: number;
+  minWidth?: number;
+  boundsEl?: HTMLElement | null;
+  children: React.ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const estWidth = width ?? minWidth ?? 256;
+  const [pos, setPos] = useState<{
+    left: number;
+    top: number;
+    maxHeight: number;
+    origin: string;
+  }>({
+    left: Math.max(8, Math.min(x, window.innerWidth - estWidth - 8)),
+    top: Math.max(8, y),
+    maxHeight: Math.max(160, window.innerHeight - 16),
+    origin: 'top left',
+  });
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const pad = 8;
+    const cursorGap = 2;
+    const rect = el.getBoundingClientRect();
+
+    // Match Windows Explorer: keep context menus inside the file pane safe zone
+    // so they never cover the titlebar, tabs, address bar, toolbar, or status bar.
+    const bounds = boundsEl?.getBoundingClientRect();
+    const minLeft = (bounds ? bounds.left : 0) + pad;
+    const maxRight = (bounds ? bounds.right : window.innerWidth) - pad;
+    const minTop = (bounds ? bounds.top : 0) + pad;
+    const maxBottom = (bounds ? bounds.bottom : window.innerHeight) - pad;
+    const availHeight = Math.max(120, maxBottom - minTop);
+
+    let flipX = false;
+    let flipY = false;
+
+    const menuW = Math.min(rect.width, Math.max(180, maxRight - minLeft));
+    const spaceRight = maxRight - (x + cursorGap);
+    const spaceLeft = (x - cursorGap) - minLeft;
+
+    let left: number;
+    if (spaceRight >= menuW) {
+      left = x + cursorGap;
+    } else if (spaceLeft >= menuW) {
+      left = x - cursorGap - menuW;
+      flipX = true;
+    } else {
+      left = Math.max(minLeft, maxRight - menuW);
+      flipX = spaceLeft > spaceRight;
+    }
+
+    const menuH = Math.min(rect.height, availHeight);
+    const spaceBelow = maxBottom - (y + cursorGap);
+    const spaceAbove = (y - cursorGap) - minTop;
+
+    let top: number;
+    if (spaceBelow >= menuH) {
+      top = y + cursorGap;
+    } else if (spaceAbove >= menuH) {
+      top = y - cursorGap - menuH;
+      flipY = true;
+    } else if (spaceBelow >= spaceAbove) {
+      top = Math.max(minTop, maxBottom - menuH);
+    } else {
+      top = minTop;
+      flipY = true;
+    }
+
+    setPos({
+      left,
+      top,
+      maxHeight: availHeight,
+      origin: `${flipY ? 'bottom' : 'top'} ${flipX ? 'right' : 'left'}`,
+    });
+  }, [x, y, width, minWidth, boundsEl]);
+
+  return (
+    <div
+      ref={ref}
+      role="menu"
+      className="gf-popover-enter fixed z-40 p-[6px] rounded-[12px] flex flex-col gap-[2px] overflow-y-auto"
+      style={{
+        width: width ? width : 'max-content',
+        minWidth: minWidth ?? width ?? 248,
+        maxWidth: 'min(320px, calc(100vw - 16px))',
+        maxHeight: pos.maxHeight,
+        left: pos.left,
+        top: pos.top,
+        transformOrigin: pos.origin,
+        background: 'var(--bg-card)',
+        border: '1px solid var(--border-strong)',
+        boxShadow: 'var(--shadow-float)',
+      }}
+      onMouseDown={(e) => e.stopPropagation()}
+    >
+      {children}
     </div>
   );
 }
@@ -2832,42 +3472,103 @@ function ToolbarIconBtn({
   );
 }
 
-function MenuItem({
-  icon,
+function QuickIconBtn({
+  children,
+  title,
   label,
-  shortcut,
+  badge,
   danger = false,
   onClick,
 }: {
-  icon?: React.ReactNode;
-  label: string;
-  shortcut?: string;
+  children: React.ReactNode;
+  title: string;
+  label?: string;
+  badge?: number;
   danger?: boolean;
   onClick: () => void;
 }) {
   return (
     <button
       type="button"
-      role="menuitem"
+      title={title}
+      aria-label={title}
       onClick={onClick}
-      className="gf-focus w-full h-[30px] px-[9px] rounded-[5px] flex items-center justify-between gap-[8px] text-[12.5px] cursor-pointer bg-transparent border-0 hover:bg-[var(--bg-hover)]"
+      className={`gf-press gf-focus relative flex-1 ${label ? 'h-[46px] gap-[3px]' : 'h-[32px]'} rounded-[7px] flex flex-col items-center justify-center bg-transparent border-0 cursor-pointer transition-colors hover:bg-[var(--bg-raised)] ${danger ? 'hover:text-[var(--danger)]' : ''}`}
+      style={{ color: 'var(--text-secondary)' }}
+    >
+      {children}
+      {label && (
+        <span className="text-[12px] leading-none" style={{ color: 'var(--text-muted)' }}>
+          {label}
+        </span>
+      )}
+      {badge !== undefined && badge > 0 && (
+        <span
+          className="font-mono-num absolute top-[3px] right-[6px] min-w-[13px] h-[13px] px-[3px] rounded-full text-[9px] leading-[13px] text-center"
+          style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+        >
+          {badge > 9 ? '9+' : badge}
+        </span>
+      )}
+    </button>
+  );
+}
+
+function MenuItem({
+  icon,
+  label,
+  shortcut,
+  checked,
+  danger = false,
+  onClick,
+}: {
+  icon?: React.ReactNode;
+  label: string;
+  shortcut?: string;
+  checked?: boolean;
+  danger?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role={checked !== undefined ? 'menuitemcheckbox' : 'menuitem'}
+      aria-checked={checked}
+      onClick={onClick}
+      className="gf-focus w-full h-[32px] px-[8px] rounded-[6px] flex items-center justify-between gap-[16px] text-[13px] cursor-pointer bg-transparent border-0 transition-colors hover:bg-[var(--bg-hover)]"
       style={{ color: danger ? 'var(--danger)' : 'var(--text-primary)' }}
     >
-      <div className="flex items-center gap-[9px] min-w-0">
+      <div className="flex items-center gap-[10px] min-w-0">
         {icon && (
           <span
-            className="w-[15px] h-[15px] flex items-center justify-center shrink-0"
+            className="w-[16px] h-[16px] flex items-center justify-center shrink-0"
             style={{ color: danger ? 'var(--danger)' : 'var(--text-muted)' }}
           >
             {icon}
           </span>
         )}
-        <span className="truncate">{label}</span>
+        <span className="whitespace-nowrap">{label}</span>
       </div>
-      {shortcut && (
-        <span className="font-mono-num text-[11.5px] shrink-0" style={{ color: 'var(--text-muted)' }}>
-          {shortcut}
+      {checked !== undefined ? (
+        <span
+          className="w-[16px] h-[16px] flex items-center justify-center shrink-0"
+          style={{ color: checked ? 'var(--accent)' : 'transparent' }}
+        >
+          <Check size={14} strokeWidth={2} />
         </span>
+      ) : (
+        shortcut && (
+          <kbd
+            className="font-mono-num text-[12px] leading-none px-[5px] py-[3px] rounded-[4px] shrink-0 whitespace-nowrap"
+            style={{
+              background: 'var(--bg-window)',
+              border: '1px solid var(--border)',
+              color: 'var(--text-muted)',
+            }}
+          >
+            {shortcut}
+          </kbd>
+        )
       )}
     </button>
   );

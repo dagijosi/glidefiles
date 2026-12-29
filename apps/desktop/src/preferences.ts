@@ -30,6 +30,42 @@ export type TabStyleId = 'underline' | 'pill' | 'flush';
 export type BreadcrumbStyleId = 'chips' | 'classic';
 export type BackgroundPatternId = 'none' | 'dots' | 'grid' | 'grain';
 
+export interface ContextMenuPrefs {
+  showQuickBarLabels: boolean;
+  showShortcuts: boolean;
+  compactWidth: boolean;
+  showTags: boolean;
+  showChecksums: boolean;
+  showArchives: boolean;
+  showFolderSize: boolean;
+  showTerminal: boolean;
+  showRevealInExplorer: boolean;
+  showViewAndSort: boolean;
+  showClipboardHistory: boolean;
+  showOpenWith: boolean;
+  showQuickLook: boolean;
+  showOpenInNewTab: boolean;
+  showHiddenToggle: boolean;
+}
+
+export const DEFAULT_CONTEXT_MENU_PREFS: ContextMenuPrefs = {
+  showQuickBarLabels: true,
+  showShortcuts: true,
+  compactWidth: false,
+  showTags: true,
+  showChecksums: true,
+  showArchives: true,
+  showFolderSize: true,
+  showTerminal: true,
+  showRevealInExplorer: true,
+  showViewAndSort: true,
+  showClipboardHistory: true,
+  showOpenWith: true,
+  showQuickLook: true,
+  showOpenInNewTab: true,
+  showHiddenToggle: true,
+};
+
 export const BACKGROUND_PATTERNS: Array<{ id: BackgroundPatternId; label: string }> = [
   { id: 'none', label: 'None' },
   { id: 'dots', label: 'Dots' },
@@ -152,6 +188,7 @@ export interface UiPreferences {
   bgImageDataUrl: string | null;
   bgImageOpacity: number;
   bgImageBlur: number;
+  contextMenu: ContextMenuPrefs;
 }
 
 export const FOLDER_TINTS: Array<{
@@ -210,6 +247,7 @@ export const DEFAULT_PREFS: UiPreferences = {
   bgImageDataUrl: null,
   bgImageOpacity: 0.18,
   bgImageBlur: 8,
+  contextMenu: DEFAULT_CONTEXT_MENU_PREFS,
 };
 
 const STORAGE_KEY = 'glidefiles.prefs.v1';
@@ -254,7 +292,15 @@ export function loadPreferences(): UiPreferences {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_PREFS;
-    return { ...DEFAULT_PREFS, ...JSON.parse(raw) };
+    const parsed = JSON.parse(raw);
+    return {
+      ...DEFAULT_PREFS,
+      ...parsed,
+      contextMenu: {
+        ...DEFAULT_CONTEXT_MENU_PREFS,
+        ...(parsed?.contextMenu ?? {}),
+      },
+    };
   } catch {
     return DEFAULT_PREFS;
   }

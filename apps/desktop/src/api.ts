@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type {
   AppConfig,
   BootstrapResponse,
+  ConflictPolicy,
   DirResponse,
   DriveInfo,
   PreviewContent,
@@ -33,6 +34,8 @@ export const api = {
     }),
   searchDirectory: (root: string, query: string, showHidden: boolean) =>
     invoke<DirResponse>('search_directory', { root, query, showHidden }),
+  cancelSearch: () => invoke<void>('cancel_search'),
+  cancelJob: (jobId: number) => invoke<void>('cancel_job', { jobId }),
   openEntry: (path: string) => invoke<void>('open_entry', { path }),
   revealInExplorer: (path: string) => invoke<void>('reveal_in_explorer', { path }),
   openWithDialog: (path: string) => invoke<void>('open_with_dialog', { path }),
@@ -47,9 +50,26 @@ export const api = {
   openConfigFolder: () => invoke<void>('open_config_folder'),
   deleteEntries: (paths: string[], permanent: boolean) =>
     invoke<string>('delete_entries', { paths, permanent }),
-  copyOrMove: (sources: string[], destDir: string, isMove: boolean) =>
-    invoke<string>('copy_or_move', { sources, destDir, isMove }),
+  copyOrMove: (
+    sources: string[],
+    destDir: string,
+    isMove: boolean,
+    conflictPolicy?: ConflictPolicy
+  ) =>
+    invoke<string>('copy_or_move', {
+      sources,
+      destDir,
+      isMove,
+      conflictPolicy: conflictPolicy ?? null,
+    }),
   extractZip: (path: string) => invoke<string>('extract_zip', { path }),
+  compressToZip: (sources: string[]) => invoke<string>('compress_to_zip', { sources }),
+  computeSha256: (path: string) => invoke<string>('compute_sha256', { path }),
+  setOsClipboardFiles: (paths: string[], isCut: boolean) =>
+    invoke<void>('set_os_clipboard_files', { paths, isCut }),
+  getOsClipboardFiles: () =>
+    invoke<{ paths: string[]; is_cut: boolean } | null>('get_os_clipboard_files'),
+  startExternalDrag: (paths: string[]) => invoke<string>('start_external_drag', { paths }),
   undoLast: () => invoke<string>('undo_last'),
   getPreview: (path: string, isDir: boolean, size: number, extension: string) =>
     invoke<PreviewContent>('get_preview', { path, isDir, size, extension }),
@@ -100,13 +120,36 @@ function clientThumbKey(path: string, size: number, isDir: boolean): string {
   return ext ? `ext:${size}:${ext}` : `file:${size}:${path}`;
 }
 
+const MAX_CLIENT_THUMBS = 1200;
+
+function setClientThumb(key: string, val: string | null) {
+  if (thumbCache.has(key)) {
+    thumbCache.delete(key);
+  } else if (thumbCache.size >= MAX_CLIENT_THUMBS) {
+    // True LRU eviction via JS Map insertion order (evict oldest 200 entries).
+    let evicted = 0;
+    for (const k of thumbCache.keys()) {
+      thumbCache.delete(k);
+      evicted += 1;
+      if (evicted >= 200) break;
+    }
+  }
+  thumbCache.set(key, val);
+}
+
 export function getCachedThumbnail(path: string, size: number, isDir: boolean): string | null | undefined {
-  return thumbCache.get(clientThumbKey(path, size, isDir));
+  const key = clientThumbKey(path, size, isDir);
+  if (!thumbCache.has(key)) return undefined;
+  const val = thumbCache.get(key) ?? null;
+  // Refresh LRU recency.
+  thumbCache.delete(key);
+  thumbCache.set(key, val);
+  return val;
 }
 
 export function requestThumbnail(path: string, size: number, isDir: boolean): Promise<string | null> {
   const key = clientThumbKey(path, size, isDir);
-  if (thumbCache.has(key)) return Promise.resolve(thumbCache.get(key) ?? null);
+  if (thumbCache.has(key)) return Promise.resolve(getCachedThumbnail(path, size, isDir) ?? null);
   const existing = inflight.get(key);
   if (existing) return existing;
 
@@ -115,12 +158,11 @@ export function requestThumbnail(path: string, size: number, isDir: boolean): Pr
       activeThumbRequests += 1;
       invoke<string | null>('get_thumbnail', { path, size, isDir })
         .then((res) => {
-          if (thumbCache.size > 1200) thumbCache.clear();
-          thumbCache.set(key, res);
+          setClientThumb(key, res);
           resolve(res);
         })
         .catch(() => {
-          thumbCache.set(key, null);
+          setClientThumb(key, null);
           resolve(null);
         })
         .finally(() => {

@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clipboard;
+mod drag_out;
 mod system_integration;
 mod thumbnails;
 mod updater;
@@ -8,19 +10,24 @@ mod window_state;
 use glidefiles_core::archive::list_zip_dir;
 use glidefiles_core::config::{AppConfig, ThemePreset, ViewMode};
 use glidefiles_core::fs_ops::{
-    apply_undo, create_job_channel, spawn_copy_or_move, spawn_delete, spawn_extract_zip,
-    spawn_folder_size, validate_entry_name,
+    apply_undo, copy_item_atomic, create_job_channel, spawn_copy_or_move, spawn_create_zip,
+    spawn_delete, spawn_extract_zip, spawn_folder_size, unique_dest_path, validate_entry_name,
+    JobHandle, JobReceiver,
 };
+use glidefiles_core::loader::read_fs_dir;
 use glidefiles_core::model::{sort_entries, EntryKind, FileEntry, SortColumn, SortDirection};
-use glidefiles_core::{JobEvent, UndoAction};
+use glidefiles_core::search::search_dir_sync;
+use glidefiles_core::{ConflictPolicy, JobEvent, UndoAction};
 use glidefiles_core::preview::load_preview;
 use glidefiles_core::system::{default_start_dir, list_drives, quick_access_items};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, UNIX_EPOCH};
+use std::time::Instant;
 use system_integration::{ShortcutResult, SystemIntegrationStatus};
-use tauri::State;
+use tauri::{Emitter, State};
 use thumbnails::ThumbnailCache;
 use updater::{UpdateReleaseInfo, UpdateStatusSnapshot, UpdaterManager};
 use window_state::WindowStateManager;
@@ -30,6 +37,24 @@ struct AppState {
     thumbs: Arc<ThumbnailCache>,
     window_state: WindowStateManager,
     updater: UpdaterManager,
+    next_job_id: AtomicU64,
+    active_jobs: Arc<Mutex<HashMap<u64, JobHandle>>>,
+    active_search_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct JobProgressPayload {
+    id: u64,
+    label: String,
+    done: usize,
+    total: usize,
+    current_item: String,
+    bytes_done: u64,
+    bytes_total: u64,
+    speed_bps: u64,
+    state: String, // "running" | "finished" | "failed"
+    summary: Option<String>,
+    error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -184,7 +209,8 @@ async fn bootstrap() -> Result<BootstrapResponse, String> {
             .collect();
 
         let start = Instant::now();
-        let mut entries = read_dir_fast(&start_dir_pb).unwrap_or_default();
+        let never = AtomicBool::new(false);
+        let mut entries = read_fs_dir(&start_dir_pb, &never).unwrap_or_default();
         sort_entries(&mut entries, SortColumn::Name, SortDirection::Ascending);
         let initial_dir = DirResponse {
             entries: entries.into_iter().map(EntryDto::from).collect(),
@@ -258,10 +284,11 @@ async fn list_directory(
 ) -> Result<DirResponse, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let start = Instant::now();
+        let never = AtomicBool::new(false);
         let mut entries = if let Some(ref inner) = archive_inner {
             list_zip_dir(Path::new(&path), inner).map_err(|e| e.to_string())?
         } else {
-            read_dir_fast(Path::new(&path)).map_err(|e| e.to_string())?
+            read_fs_dir(Path::new(&path), &never).map_err(|e| e.to_string())?
         };
         let col = match sort_col.as_deref() {
             Some("size") => SortColumn::Size,
@@ -285,90 +312,13 @@ async fn list_directory(
     .map_err(|e| e.to_string())?
 }
 
-fn read_dir_fast(path: &Path) -> Result<Vec<FileEntry>, std::io::Error> {
-    let rd = std::fs::read_dir(path)?;
-    let mut entries = Vec::with_capacity(256);
-    for item in rd {
-        let Ok(dir_entry) = item else { continue };
-        let entry_path = dir_entry.path();
-        let name = dir_entry.file_name().to_string_lossy().to_string();
-        let ft = dir_entry.file_type().ok();
-        let is_symlink = ft.map(|t| t.is_symlink()).unwrap_or(false);
-        let is_dir = ft.map(|t| t.is_dir()).unwrap_or(false);
-        let meta = dir_entry.metadata().ok();
-        let is_hidden = is_hidden_or_system(&name, &entry_path, is_symlink, meta.as_ref());
-        let size = if is_dir {
-            0
-        } else {
-            meta.as_ref().map(|m| m.len()).unwrap_or(0)
-        };
-        let modified_epoch_secs = meta
-            .as_ref()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64);
-        let extension = if is_dir {
-            String::new()
-        } else {
-            entry_path
-                .extension()
-                .map(|e| e.to_string_lossy().to_string())
-                .unwrap_or_default()
-        };
-        let kind = if is_symlink {
-            EntryKind::Symlink
-        } else if is_dir {
-            EntryKind::Directory
-        } else if glidefiles_core::model::is_archive_ext(&extension) {
-            EntryKind::Archive
-        } else {
-            EntryKind::File
-        };
-        entries.push(FileEntry {
-            name,
-            path: entry_path,
-            kind,
-            size,
-            modified_epoch_secs,
-            extension,
-            is_hidden,
-            archive_root: None,
-            archive_inner: None,
-        });
-    }
-    Ok(entries)
-}
-
-#[cfg(windows)]
-fn is_hidden_or_system(
-    name: &str,
-    path: &Path,
-    is_symlink: bool,
-    meta: Option<&std::fs::Metadata>,
-) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    if name.starts_with('.') {
-        return true;
-    }
-    const HIDDEN_OR_SYSTEM: u32 = 0x2 | 0x4;
-    if !is_symlink {
-        if let Some(m) = meta {
-            return (m.file_attributes() & HIDDEN_OR_SYSTEM) != 0;
+#[tauri::command]
+fn cancel_search(state: State<'_, AppState>) {
+    if let Ok(mut guard) = state.active_search_cancel.lock() {
+        if let Some(prev) = guard.take() {
+            prev.store(true, Ordering::Relaxed);
         }
     }
-    std::fs::symlink_metadata(path)
-        .map(|m| (m.file_attributes() & HIDDEN_OR_SYSTEM) != 0)
-        .unwrap_or(false)
-}
-
-#[cfg(not(windows))]
-fn is_hidden_or_system(
-    name: &str,
-    _path: &Path,
-    _is_symlink: bool,
-    _meta: Option<&std::fs::Metadata>,
-) -> bool {
-    name.starts_with('.')
 }
 
 #[tauri::command]
@@ -376,19 +326,21 @@ async fn search_directory(
     root: String,
     query: String,
     show_hidden: bool,
+    state: State<'_, AppState>,
 ) -> Result<DirResponse, String> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Ok(mut guard) = state.active_search_cancel.lock() {
+        if let Some(prev) = guard.replace(Arc::clone(&cancel)) {
+            prev.store(true, Ordering::Relaxed);
+        }
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let start = Instant::now();
-        let q = query.trim().to_ascii_lowercase();
-        let mut results = Vec::new();
-        for entry in walkdir_entries(Path::new(&root), show_hidden) {
-            if glidefiles_core::search::matches_query(&entry.name, &q) {
-                results.push(EntryDto::from(entry));
-                if results.len() >= 2000 {
-                    break;
-                }
-            }
-        }
+        let results: Vec<EntryDto> =
+            search_dir_sync(Path::new(&root), &query, show_hidden, &cancel, 2000)
+                .into_iter()
+                .map(EntryDto::from)
+                .collect();
         Ok(DirResponse {
             entries: results,
             elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
@@ -398,29 +350,6 @@ async fn search_directory(
     })
     .await
     .map_err(|e| e.to_string())?
-}
-
-fn walkdir_entries(root: &Path, show_hidden: bool) -> Vec<FileEntry> {
-    let mut stack = vec![root.to_path_buf()];
-    let mut out = Vec::new();
-    while let Some(dir) = stack.pop() {
-        let Ok(list) = read_dir_fast(&dir) else {
-            continue;
-        };
-        for e in list {
-            if !show_hidden && e.is_hidden {
-                continue;
-            }
-            if e.is_dir() && e.kind != EntryKind::Symlink {
-                stack.push(e.path.clone());
-            }
-            out.push(e);
-            if out.len() >= 40_000 {
-                return out;
-            }
-        }
-    }
-    out
 }
 
 #[tauri::command]
@@ -553,48 +482,35 @@ fn show_properties(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn duplicate_entry(path: String) -> Result<String, String> {
-    let src = PathBuf::from(&path);
-    let parent = src.parent().ok_or("No parent directory")?;
-    let stem = src
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "item".to_string());
-    let ext = src
-        .extension()
-        .map(|e| format!(".{}", e.to_string_lossy()))
-        .unwrap_or_default();
+async fn duplicate_entry(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let src = PathBuf::from(&path);
+        let parent = src.parent().ok_or("No parent directory")?;
+        let stem = src
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "item".to_string());
+        let ext = src
+            .extension()
+            .map(|e| format!(".{}", e.to_string_lossy()))
+            .unwrap_or_default();
 
-    let mut dst = parent.join(format!("{stem} - Copy{ext}"));
-    let mut n = 2;
-    while dst.exists() {
-        dst = parent.join(format!("{stem} - Copy ({n}){ext}"));
-        n += 1;
-    }
-
-    if src.is_dir() {
-        copy_dir_recursive(&src, &dst).map_err(|e| e.to_string())?;
-    } else {
-        std::fs::copy(&src, &dst).map_err(|e| e.to_string())?;
-    }
-    Ok(dst.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())
-}
-
-fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        if ty.is_symlink() {
-            continue;
+        let mut dst = parent.join(format!("{stem} - Copy{ext}"));
+        let mut n = 2;
+        while dst.exists() {
+            dst = parent.join(format!("{stem} - Copy ({n}){ext}"));
+            n += 1;
         }
-        if ty.is_dir() {
-            copy_dir_recursive(&entry.path(), &dst.join(entry.file_name()))?;
-        } else {
-            std::fs::copy(entry.path(), dst.join(entry.file_name()))?;
-        }
-    }
-    Ok(())
+
+        let cancel = AtomicBool::new(false);
+        copy_item_atomic(&src, &dst, &cancel).map_err(|e| e.to_string())?;
+        Ok(dst
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_default())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -710,19 +626,125 @@ fn open_config_folder() -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn delete_entries(paths: Vec<String>, permanent: bool) -> Result<String, String> {
+fn cancel_job(job_id: u64, state: State<'_, AppState>) {
+    if let Ok(jobs) = state.active_jobs.lock() {
+        if let Some(handle) = jobs.get(&job_id) {
+            handle.cancel();
+        }
+    }
+}
+
+fn wait_and_emit_job(
+    app: &tauri::AppHandle,
+    active_jobs: &Arc<Mutex<HashMap<u64, JobHandle>>>,
+    undo_stack: Option<&Arc<Mutex<Vec<UndoAction>>>>,
+    handle: JobHandle,
+    rx: JobReceiver,
+) -> Result<String, String> {
+    let job_id = handle.id;
+    if let Ok(mut jobs) = active_jobs.lock() {
+        jobs.insert(job_id, handle);
+    }
+    let result = loop {
+        match rx.recv() {
+            Ok(JobEvent::Progress {
+                id,
+                label,
+                done,
+                total,
+                current_item,
+                bytes_done,
+                bytes_total,
+                speed_bps,
+            }) => {
+                let _ = app.emit(
+                    "job:event",
+                    JobProgressPayload {
+                        id,
+                        label,
+                        done,
+                        total,
+                        current_item,
+                        bytes_done,
+                        bytes_total,
+                        speed_bps,
+                        state: "running".to_string(),
+                        summary: None,
+                        error: None,
+                    },
+                );
+            }
+            Ok(JobEvent::Finished {
+                id,
+                label,
+                summary,
+                undo,
+            }) => {
+                if let (Some(stack_arc), Some(u)) = (undo_stack, undo) {
+                    if let Ok(mut st) = stack_arc.lock() {
+                        st.push(u);
+                    }
+                }
+                let _ = app.emit(
+                    "job:event",
+                    JobProgressPayload {
+                        id,
+                        label,
+                        done: 1,
+                        total: 1,
+                        current_item: String::new(),
+                        bytes_done: 0,
+                        bytes_total: 0,
+                        speed_bps: 0,
+                        state: "finished".to_string(),
+                        summary: Some(summary.clone()),
+                        error: None,
+                    },
+                );
+                break Ok(summary);
+            }
+            Ok(JobEvent::Failed { id, label, error }) => {
+                let _ = app.emit(
+                    "job:event",
+                    JobProgressPayload {
+                        id,
+                        label,
+                        done: 0,
+                        total: 1,
+                        current_item: String::new(),
+                        bytes_done: 0,
+                        bytes_total: 0,
+                        speed_bps: 0,
+                        state: "failed".to_string(),
+                        summary: None,
+                        error: Some(error.clone()),
+                    },
+                );
+                break Err(error);
+            }
+            Err(_) => break Err("Operation interrupted".to_string()),
+        }
+    };
+    if let Ok(mut jobs) = active_jobs.lock() {
+        jobs.remove(&job_id);
+    }
+    result
+}
+
+#[tauri::command]
+async fn delete_entries(
+    app: tauri::AppHandle,
+    paths: Vec<String>,
+    permanent: bool,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let job_id = state.next_job_id.fetch_add(1, Ordering::Relaxed);
+    let active_jobs = Arc::clone(&state.active_jobs);
     tauri::async_runtime::spawn_blocking(move || {
         let targets: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
         let (tx, rx) = create_job_channel();
-        let _handle = spawn_delete(1, targets, permanent, tx);
-        while let Ok(ev) = rx.recv() {
-            match ev {
-                JobEvent::Finished { summary, .. } => return Ok(summary),
-                JobEvent::Failed { error, .. } => return Err(error),
-                JobEvent::Progress { .. } => {}
-            }
-        }
-        Ok("Deleted".to_string())
+        let handle = spawn_delete(job_id, targets, permanent, tx);
+        wait_and_emit_job(&app, &active_jobs, None, handle, rx)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -730,45 +752,39 @@ async fn delete_entries(paths: Vec<String>, permanent: bool) -> Result<String, S
 
 #[tauri::command]
 async fn copy_or_move(
+    app: tauri::AppHandle,
     sources: Vec<String>,
     dest_dir: String,
     is_move: bool,
+    conflict_policy: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
+    let job_id = state.next_job_id.fetch_add(1, Ordering::Relaxed);
+    let active_jobs = Arc::clone(&state.active_jobs);
     let undo_stack = Arc::clone(&state.undo_stack);
+    let policy = match conflict_policy.as_deref() {
+        Some("overwrite") => ConflictPolicy::Overwrite,
+        Some("skip") => ConflictPolicy::Skip,
+        _ => ConflictPolicy::KeepBoth,
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let srcs: Vec<PathBuf> = sources.into_iter().map(PathBuf::from).collect();
         let (tx, rx) = create_job_channel();
-        let _handle = spawn_copy_or_move(
-            1,
-            srcs,
-            PathBuf::from(dest_dir),
-            is_move,
-            glidefiles_core::ConflictPolicy::KeepBoth,
-            tx,
-        );
-        while let Ok(ev) = rx.recv() {
-            match ev {
-                JobEvent::Finished { summary, undo, .. } => {
-                    if let Some(u) = undo {
-                        if let Ok(mut st) = undo_stack.lock() {
-                            st.push(u);
-                        }
-                    }
-                    return Ok(summary);
-                }
-                JobEvent::Failed { error, .. } => return Err(error),
-                JobEvent::Progress { .. } => {}
-            }
-        }
-        Ok("Done".to_string())
+        let handle = spawn_copy_or_move(job_id, srcs, PathBuf::from(dest_dir), is_move, policy, tx);
+        wait_and_emit_job(&app, &active_jobs, Some(&undo_stack), handle, rx)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn extract_zip(path: String) -> Result<String, String> {
+async fn extract_zip(
+    app: tauri::AppHandle,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let job_id = state.next_job_id.fetch_add(1, Ordering::Relaxed);
+    let active_jobs = Arc::clone(&state.active_jobs);
     tauri::async_runtime::spawn_blocking(move || {
         let p = PathBuf::from(&path);
         let parent = p.parent().ok_or("No parent directory")?;
@@ -778,15 +794,85 @@ async fn extract_zip(path: String) -> Result<String, String> {
             .unwrap_or_else(|| "extracted".to_string());
         let dest = parent.join(stem);
         let (tx, rx) = create_job_channel();
-        let _handle = spawn_extract_zip(1, p, dest, tx);
-        while let Ok(ev) = rx.recv() {
-            match ev {
-                JobEvent::Finished { summary, .. } => return Ok(summary),
-                JobEvent::Failed { error, .. } => return Err(error),
-                JobEvent::Progress { .. } => {}
+        let handle = spawn_extract_zip(job_id, p, dest, tx);
+        wait_and_emit_job(&app, &active_jobs, None, handle, rx)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn compress_to_zip(
+    app: tauri::AppHandle,
+    sources: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    if sources.is_empty() {
+        return Err("No items selected to compress".to_string());
+    }
+    let job_id = state.next_job_id.fetch_add(1, Ordering::Relaxed);
+    let active_jobs = Arc::clone(&state.active_jobs);
+    let undo_stack = Arc::clone(&state.undo_stack);
+    tauri::async_runtime::spawn_blocking(move || {
+        let srcs: Vec<PathBuf> = sources.into_iter().map(PathBuf::from).collect();
+        let first = &srcs[0];
+        let parent = first.parent().ok_or("No parent directory")?;
+        let base_name = if srcs.len() == 1 {
+            first
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "archive".to_string())
+        } else {
+            "Archive".to_string()
+        };
+        let dest_zip = unique_dest_path(parent, &format!("{base_name}.zip"));
+        let (tx, rx) = create_job_channel();
+        let handle = spawn_create_zip(job_id, srcs, dest_zip, tx);
+        wait_and_emit_job(&app, &active_jobs, Some(&undo_stack), handle, rx)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_os_clipboard_files(paths: Vec<String>, is_cut: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || clipboard::set_clipboard_files(&paths, is_cut))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_os_clipboard_files() -> Result<Option<clipboard::OsClipboardFiles>, String> {
+    tauri::async_runtime::spawn_blocking(clipboard::get_clipboard_files)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn start_external_drag(paths: Vec<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || drag_out::start_external_drag(paths))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn compute_sha256(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+
+        let mut file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 512 * 1024];
+        loop {
+            let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
             }
+            hasher.update(&buf[..n]);
         }
-        Ok("Extracted".to_string())
+        let digest = hasher.finalize();
+        Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1036,9 +1122,15 @@ fn main() {
             thumbs: Arc::new(ThumbnailCache::new()),
             window_state: WindowStateManager::new(),
             updater: UpdaterManager::new(),
+            next_job_id: AtomicU64::new(1),
+            active_jobs: Arc::new(Mutex::new(HashMap::new())),
+            active_search_cancel: Arc::new(Mutex::new(None)),
         })
         .setup(|app| {
             use tauri::Manager;
+            app.state::<AppState>()
+                .updater
+                .set_app_handle(app.handle().clone());
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.set_background_color(Some(tauri::window::Color(10, 10, 11, 255)));
                 let state = app.state::<AppState>();
@@ -1077,6 +1169,8 @@ fn main() {
             get_drives,
             list_directory,
             search_directory,
+            cancel_search,
+            cancel_job,
             get_thumbnail,
             open_entry,
             reveal_in_explorer,
@@ -1092,6 +1186,11 @@ fn main() {
             delete_entries,
             copy_or_move,
             extract_zip,
+            compress_to_zip,
+            compute_sha256,
+            set_os_clipboard_files,
+            get_os_clipboard_files,
+            start_external_drag,
             undo_last,
             get_preview,
             get_config,

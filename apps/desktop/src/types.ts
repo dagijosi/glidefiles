@@ -185,3 +185,26 @@ export interface UpdateStatusSnapshot {
   has_partial: boolean;
   is_installer: boolean;
 }
+
+export type ConflictPolicy = 'keep_both' | 'overwrite' | 'skip';
+
+export interface JobEventPayload {
+  id: number;
+  label: string;
+  done: number;
+  total: number;
+  current_item: string;
+  bytes_done: number;
+  bytes_total: number;
+  speed_bps: number;
+  state: 'running' | 'finished' | 'failed';
+  summary: string | null;
+  error: string | null;
+}
+
+export interface ClipboardHistoryEntry {
+  id: string;
+  paths: string[];
+  isCut: boolean;
+  timestamp: number;
+}
