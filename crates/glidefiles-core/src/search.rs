@@ -218,7 +218,7 @@ where
                 let mut last_flush = Instant::now();
                 let mut flushed_first = false;
 
-                loop {
+                'outer: loop {
                     if cancel.load(Ordering::Relaxed)
                         || total_found.load(Ordering::Relaxed) >= limit
                     {
@@ -227,14 +227,14 @@ where
                             q.done = true;
                             cv.notify_all();
                         }
-                        break;
+                        break 'outer;
                     }
 
                     let dir = {
                         let (lock, cv) = state;
                         let mut q = match lock.lock() {
                             Ok(g) => g,
-                            Err(_) => break,
+                            Err(_) => break 'outer,
                         };
                         loop {
                             if cancel.load(Ordering::Relaxed)
@@ -243,7 +243,7 @@ where
                             {
                                 q.done = true;
                                 cv.notify_all();
-                                return;
+                                break 'outer;
                             }
                             if let Some(next) = q.dirs.pop_front() {
                                 q.active_workers += 1;
@@ -252,11 +252,11 @@ where
                             if q.active_workers == 0 {
                                 q.done = true;
                                 cv.notify_all();
-                                return;
+                                break 'outer;
                             }
                             q = match cv.wait_timeout(q, Duration::from_millis(25)) {
                                 Ok((g, _)) => g,
-                                Err(_) => return,
+                                Err(_) => break 'outer,
                             };
                         }
                     };
