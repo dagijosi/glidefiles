@@ -20,16 +20,166 @@ pub struct ShortcutResult {
     pub message: String,
 }
 
-/// If Windows passed a folder path as a CLI argument (e.g., when GlideFiles is the default
-/// folder explorer), return it so startup opens that folder directly.
-pub fn startup_folder_arg() -> Option<PathBuf> {
-    for arg in std::env::args_os().skip(1) {
-        let p = PathBuf::from(arg);
-        if p.is_dir() {
-            return Some(p);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartupTarget {
+    pub dir: PathBuf,
+    pub select_path: Option<PathBuf>,
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn clean_raw_arg(raw: &str) -> String {
+    let mut s = raw.trim().trim_matches('"').trim().to_string();
+
+    // Handle file:// URIs emitted by browsers or cross-platform apps.
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("file:///") {
+        let rest = &s[8..];
+        let decoded = percent_decode(rest);
+        #[cfg(windows)]
+        {
+            s = decoded.replace('/', "\\");
+        }
+        #[cfg(not(windows))]
+        {
+            s = format!("/{decoded}");
+        }
+    } else if lower.starts_with("file://") {
+        let rest = &s[7..];
+        s = percent_decode(rest);
+        #[cfg(windows)]
+        {
+            s = s.replace('/', "\\");
         }
     }
+
+    // Handle Windows bare drive letters like "C:".
+    #[cfg(windows)]
+    {
+        let b = s.as_bytes();
+        if b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            s.push('\\');
+        }
+    }
+
+    s
+}
+
+fn resolve_startup_path(candidate: &str, prefer_select: bool) -> Option<StartupTarget> {
+    let cleaned = clean_raw_arg(candidate);
+    if cleaned.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(&cleaned);
+    if path.is_dir() {
+        return Some(StartupTarget {
+            dir: path,
+            select_path: None,
+        });
+    }
+    if path.is_file() || (prefer_select && path.parent().is_some_and(|p| p.is_dir())) {
+        let parent = path.parent()?.to_path_buf();
+        return Some(StartupTarget {
+            dir: parent,
+            select_path: Some(path),
+        });
+    }
     None
+}
+
+/// Parse CLI arguments passed when another app or Windows Explorer opens a folder or file
+/// in GlideFiles (including `/select,<path>`, `/e,<path>`, `/root,<path>`, `file://` URIs,
+/// and direct folder/file paths).
+pub fn startup_target_arg() -> Option<StartupTarget> {
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let mut i = 0;
+    while i < args.len() {
+        let raw = args[i].trim();
+        if raw.is_empty() {
+            i += 1;
+            continue;
+        }
+        let lower = raw.to_ascii_lowercase();
+
+        // /select,<path> or /select, <path>
+        if let Some(rest) = lower.strip_prefix("/select,") {
+            let value = &raw[raw.len() - rest.len()..];
+            if value.trim().is_empty() {
+                if let Some(next) = args.get(i + 1) {
+                    if let Some(target) = resolve_startup_path(next, true) {
+                        return Some(target);
+                    }
+                }
+                i += 2;
+                continue;
+            }
+            if let Some(target) = resolve_startup_path(value, true) {
+                return Some(target);
+            }
+            i += 1;
+            continue;
+        }
+        if lower == "/select" {
+            if let Some(next) = args.get(i + 1) {
+                let next_val = next.trim_start_matches(',');
+                if let Some(target) = resolve_startup_path(next_val, true) {
+                    return Some(target);
+                }
+            }
+            i += 2;
+            continue;
+        }
+
+        // /root,<path> or /e,<path>
+        for prefix in ["/root,", "/e,"] {
+            if lower.starts_with(prefix) {
+                let value = &raw[prefix.len()..];
+                if let Some(target) = resolve_startup_path(value, false) {
+                    return Some(target);
+                }
+            }
+        }
+
+        // Ignore unknown flags like --inspect or /n
+        if raw.starts_with('-') || (raw.starts_with('/') && raw.len() <= 3) {
+            i += 1;
+            continue;
+        }
+
+        if let Some(target) = resolve_startup_path(raw, false) {
+            return Some(target);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// If Windows passed a folder path as a CLI argument (e.g., when GlideFiles is the default
+/// folder explorer), return it so startup opens that folder directly.
+#[allow(dead_code)]
+pub fn startup_folder_arg() -> Option<PathBuf> {
+    startup_target_arg().map(|t| t.dir)
 }
 
 pub fn get_status() -> SystemIntegrationStatus {

@@ -530,12 +530,24 @@ export default function App() {
         setConfigPath(res.config_path);
         setQuickAccess(res.quick_access);
         cacheQuickAccess(res.quick_access);
-        cacheInitialDir(res.default_dir, res.initial_dir.entries);
-
+        const hasStartupArg = Boolean(res.has_startup_arg);
         const startPrefs = loadPreferences();
-        const savedLastFolder = startPrefs.openBehavior === 'last' ? loadLastFolder() : null;
+        const savedLastFolder =
+          !hasStartupArg && startPrefs.openBehavior === 'last' ? loadLastFolder() : null;
         const targetStartDir =
           savedLastFolder && savedLastFolder.trim().length > 0 ? savedLastFolder : res.default_dir;
+
+        if (!hasStartupArg) {
+          cacheInitialDir(res.default_dir, res.initial_dir.entries);
+        }
+
+        const matchedSelectPath = (() => {
+          const rawSel = res.startup_select_path;
+          if (!rawSel) return null;
+          const lowerSel = rawSel.toLowerCase();
+          const hit = res.initial_dir.entries.find((e) => e.path.toLowerCase() === lowerSel);
+          return hit ? hit.path : rawSel;
+        })();
 
         const lt: TabState = {
           ...makeTab(res.default_dir),
@@ -543,20 +555,27 @@ export default function App() {
           elapsedMs: res.initial_dir.elapsed_ms,
           isLoading: false,
           error: null,
+          selectedPaths: matchedSelectPath ? new Set([matchedSelectPath]) : new Set(),
+          lastSelectedPath: matchedSelectPath,
         };
         const rt = makeTab(res.default_dir);
-        setLeftTabs((prev) => {
-          if (
-            prev.length === 0 ||
-            (prev.length === 1 && prev[0].path === res.default_dir && prev[0].backStack.length === 0)
-          ) {
-            return [lt];
-          }
-          return prev;
-        });
+
+        if (hasStartupArg) {
+          setIsThisPc(false);
+          setActivePane('left');
+          setLeftIdx(0);
+          setLeftTabs([lt]);
+        } else {
+          setLeftTabs((prev) => {
+            if (prev.length === 0 || (prev.length === 1 && prev[0].backStack.length === 0)) {
+              return [lt];
+            }
+            return prev;
+          });
+        }
         setRightTabs([rt]);
 
-        if (targetStartDir !== res.default_dir) {
+        if (!hasStartupArg && targetStartDir !== res.default_dir) {
           api
             .listDirectory(targetStartDir, null, 'name', 'asc')
             .then((dirRes) => {

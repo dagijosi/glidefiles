@@ -67,6 +67,8 @@ export interface BootstrapResponse {
   config: AppConfig;
   config_path: string | null;
   default_dir: string;
+  has_startup_arg?: boolean;
+  startup_select_path?: string | null;
   quick_access: QuickAccessItem[];
   initial_dir: DirResponse;
 }

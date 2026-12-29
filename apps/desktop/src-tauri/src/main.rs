@@ -188,6 +188,8 @@ struct BootstrapResponse {
     config: ConfigDto,
     config_path: Option<String>,
     default_dir: String,
+    has_startup_arg: bool,
+    startup_select_path: Option<String>,
     quick_access: Vec<QuickAccessDto>,
     initial_dir: DirResponse,
 }
@@ -198,7 +200,15 @@ async fn bootstrap() -> Result<BootstrapResponse, String> {
         let cfg = AppConfig::load();
         let config_dto = ConfigDto::from(&cfg);
         let config_path = AppConfig::config_path().map(|p| p.to_string_lossy().to_string());
-        let start_dir_pb = system_integration::startup_folder_arg().unwrap_or_else(default_start_dir);
+        let startup_target = system_integration::startup_target_arg();
+        let has_startup_arg = startup_target.is_some();
+        let startup_select_path = startup_target
+            .as_ref()
+            .and_then(|t| t.select_path.as_ref())
+            .map(|p| p.to_string_lossy().to_string());
+        let start_dir_pb = startup_target
+            .map(|t| t.dir)
+            .unwrap_or_else(default_start_dir);
         let start_dir = start_dir_pb.to_string_lossy().to_string();
         let quick_access = quick_access_items()
             .into_iter()
@@ -223,6 +233,8 @@ async fn bootstrap() -> Result<BootstrapResponse, String> {
             config: config_dto,
             config_path,
             default_dir: start_dir,
+            has_startup_arg,
+            startup_select_path,
             quick_access,
             initial_dir,
         })
