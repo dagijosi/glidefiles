@@ -248,11 +248,13 @@ export function FilePaneView({
     else listVirtualizer.measure();
   }, [gridCols, gridTileH, gridRowGap, rowHeight, viewMode, entries.length, gridVirtualizer, listVirtualizer]);
 
-  // Full arrow-key navigation inside the file pane (Up/Down/Left/Right/Home/End/Enter).
+  const typeAheadRef = useRef<{ buffer: string; lastTime: number }>({ buffer: '', lastTime: 0 });
+
+  // Full arrow-key navigation + Windows Explorer-style type-ahead jump/cycle inside the file pane.
   const handlePaneKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (entries.length === 0) return;
     const tag = (e.target as HTMLElement | null)?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
     let idx = lastSelectedPath ? entries.findIndex((x) => x.path === lastSelectedPath) : -1;
     let nextIdx = idx;
@@ -278,6 +280,49 @@ export function FilePaneView({
     } else if (e.key === 'Enter' && idx >= 0) {
       e.preventDefault();
       onOpen(entries[idx]);
+      return;
+    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && e.key !== ' ') {
+      // Type-ahead jump & cycle matching Windows Explorer:
+      // - Typing the same letter repeatedly cycles through matching items.
+      // - Typing multiple letters quickly matches the combined prefix.
+      const now = Date.now();
+      const ch = e.key.toLowerCase();
+      const ta = typeAheadRef.current;
+      const expired = now - ta.lastTime > 750;
+      const nextBuffer = expired ? ch : ta.buffer + ch;
+      ta.lastTime = now;
+      ta.buffer = nextBuffer;
+
+      const isSameCharRepeat =
+        nextBuffer.length > 1 && nextBuffer.split('').every((c) => c === ch);
+      const query = isSameCharRepeat ? ch : nextBuffer;
+      const isSingleCharJump = query.length === 1;
+      const startIdx = isSingleCharJump
+        ? (idx + 1) % entries.length
+        : idx >= 0
+          ? idx
+          : 0;
+
+      let matchIdx = -1;
+      for (let offset = 0; offset < entries.length; offset++) {
+        const candidateIdx = (startIdx + offset) % entries.length;
+        if (entries[candidateIdx].name.toLowerCase().startsWith(query)) {
+          matchIdx = candidateIdx;
+          break;
+        }
+      }
+
+      if (matchIdx >= 0) {
+        e.preventDefault();
+        if (matchIdx !== idx) {
+          onSelect(entries[matchIdx], false, false);
+        }
+        if (viewMode === 'list') {
+          listVirtualizer.scrollToIndex(matchIdx, { align: 'auto' });
+        } else {
+          gridVirtualizer.scrollToIndex(Math.floor(matchIdx / gridCols), { align: 'auto' });
+        }
+      }
       return;
     } else {
       return;

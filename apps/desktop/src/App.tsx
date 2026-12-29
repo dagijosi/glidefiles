@@ -1972,6 +1972,7 @@ export default function App() {
               <input
                 autoFocus
                 value={addressValue}
+                onFocus={(e) => e.currentTarget.select()}
                 onChange={(e) => setAddressValue(e.target.value)}
                 onBlur={() => setAddressEdit(false)}
                 onKeyDown={(e) => {
