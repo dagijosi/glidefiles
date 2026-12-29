@@ -34,6 +34,10 @@ export const api = {
     }),
   searchDirectory: (root: string, query: string, showHidden: boolean) =>
     invoke<DirResponse>('search_directory', { root, query, showHidden }),
+  searchDrives: (roots: string[], query: string, showHidden: boolean) =>
+    invoke<DirResponse>('search_drives', { roots, query, showHidden }),
+  startSearch: (searchId: number, roots: string[], query: string, showHidden: boolean) =>
+    invoke<void>('start_search', { searchId, roots, query, showHidden }),
   cancelSearch: () => invoke<void>('cancel_search'),
   cancelJob: (jobId: number) => invoke<void>('cancel_job', { jobId }),
   openEntry: (path: string) => invoke<void>('open_entry', { path }),

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   ArrowLeft,
@@ -18,6 +19,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  Globe,
   Hash,
   Info,
   LayoutGrid,
@@ -267,6 +269,10 @@ export default function App() {
   const [rightIdx, setRightIdx] = useState(0);
   const [addressEdit, setAddressEdit] = useState(false);
   const [addressValue, setAddressValue] = useState('');
+  const [searchScope, setSearchScope] = useState<'folder' | 'global'>('folder');
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const nextSearchIdRef = useRef(1);
+  const activeSearchRef = useRef<{ id: number; side: 'left' | 'right'; tabId: string } | null>(null);
   const [preview, setPreview] = useState<PreviewContent | null>(null);
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [bgCtxMenu, setBgCtxMenu] = useState<{ x: number; y: number; pane: 'left' | 'right' } | null>(null);
@@ -455,6 +461,21 @@ export default function App() {
     prefs.bgPattern,
   ]);
 
+  const recordRecent = useCallback((item: RecentItem) => {
+    setRecentItems((prev) => {
+      const next = [item, ...prev.filter((x) => x.path.toLowerCase() !== item.path.toLowerCase())].slice(
+        0,
+        MAX_RECENT
+      );
+      try {
+        localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+
   const loadTab = useCallback(
     async (
       side: 'left' | 'right',
@@ -462,7 +483,8 @@ export default function App() {
       path: string,
       archiveInner: string | null,
       sortCol: SortColumn,
-      sortDir: 'asc' | 'desc'
+      sortDir: 'asc' | 'desc',
+      recordHistory = false
     ) => {
       const patch = (fn: (t: TabState) => TabState) => {
         const setter = side === 'left' ? setLeftTabs : setRightTabs;
@@ -471,6 +493,12 @@ export default function App() {
       patch((t) => ({ ...t, isLoading: true, error: null }));
       try {
         const res = await api.listDirectory(path, archiveInner, sortCol, sortDir);
+        if (recordHistory && archiveInner === null && path) {
+          if (!/^[A-Za-z]:\\?$/.test(path)) {
+            recordRecent({ name: pathTitle(path, null), path, kind: 'dir' });
+          }
+          saveLastFolder(path);
+        }
         patch((t) => ({
           ...t,
           entries: res.entries,
@@ -486,7 +514,7 @@ export default function App() {
         }));
       }
     },
-    []
+    [recordRecent]
   );
 
   // Initial bootstrap: single off-main-thread IPC call loads config, quick access, and start folder together.
@@ -623,21 +651,6 @@ export default function App() {
     [currentSide, leftIdx, rightIdx]
   );
 
-  const recordRecent = useCallback((item: RecentItem) => {
-    setRecentItems((prev) => {
-      const next = [item, ...prev.filter((x) => x.path.toLowerCase() !== item.path.toLowerCase())].slice(
-        0,
-        MAX_RECENT
-      );
-      try {
-        localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // ignore storage quota errors
-      }
-      return next;
-    });
-  }, []);
-
   const togglePin = useCallback(
     (targetPath: string, label?: string) => {
       const exists = config.bookmarks.some((b) => b.toLowerCase() === targetPath.toLowerCase());
@@ -664,12 +677,6 @@ export default function App() {
       const idx = side === 'left' ? leftIdx : rightIdx;
       const tab = tabs[idx];
       if (!tab) return;
-      if (archiveInner === null && path && !/^[A-Za-z]:\\?$/.test(path)) {
-        recordRecent({ name: pathTitle(path, null), path, kind: 'dir' });
-      }
-      if (archiveInner === null && path) {
-        saveLastFolder(path);
-      }
       const back =
         tab.path !== path || tab.archiveInner !== archiveInner
           ? [...tab.backStack, { path: tab.path, archiveInner: tab.archiveInner }]
@@ -686,6 +693,7 @@ export default function App() {
                 forwardStack: [],
                 filterText: '',
                 searchActive: false,
+                searchScope: 'folder',
                 isSearching: false,
                 searchResults: [],
                 selectedPaths: new Set(),
@@ -697,7 +705,9 @@ export default function App() {
       setAddressEdit(false);
       setIsThisPc(false);
       setPreview(null);
-      loadTab(side, tab.id, path, archiveInner, tab.sortCol, tab.sortDir);
+      activeSearchRef.current = null;
+      api.cancelSearch().catch(() => {});
+      loadTab(side, tab.id, path, archiveInner, tab.sortCol, tab.sortDir, true);
     },
     [currentSide, leftTabs, rightTabs, leftIdx, rightIdx, loadTab]
   );
@@ -715,6 +725,8 @@ export default function App() {
 
   const goBack = useCallback(() => {
     if (!curTab || curTab.backStack.length === 0) return;
+    activeSearchRef.current = null;
+    api.cancelSearch().catch(() => {});
     const prevLoc = curTab.backStack[curTab.backStack.length - 1];
     patchActiveTab((t) => ({
       ...t,
@@ -730,6 +742,8 @@ export default function App() {
 
   const goForward = useCallback(() => {
     if (!curTab || curTab.forwardStack.length === 0) return;
+    activeSearchRef.current = null;
+    api.cancelSearch().catch(() => {});
     const nextLoc = curTab.forwardStack[curTab.forwardStack.length - 1];
     patchActiveTab((t) => ({
       ...t,
@@ -760,27 +774,158 @@ export default function App() {
     if (p) navigate(p, null);
   }, [curTab, navigate]);
 
-  const triggerDeepSearch = useCallback(async () => {
-    if (!curTab || curTab.archiveInner !== null) return;
-    const q = curTab.filterText.trim();
-    if (!q) {
-      patchActiveTab((t) => ({ ...t, searchActive: false, searchResults: [], isSearching: false }));
-      return;
-    }
-    patchActiveTab((t) => ({ ...t, searchActive: true, isSearching: true, searchResults: [] }));
-    try {
-      const res = await api.searchDirectory(curTab.path, q, config.show_hidden);
+  // Stream live search batches from the parallel Rust BFS engine.
+  useEffect(() => {
+    let unlistenBatch: (() => void) | undefined;
+    let unlistenDone: (() => void) | undefined;
+
+    listen<{ search_id: number; entries: FileEntry[]; elapsed_ms: number }>(
+      'search-batch',
+      (event) => {
+        const active = activeSearchRef.current;
+        if (!active || event.payload.search_id !== active.id) return;
+        const setter = active.side === 'left' ? setLeftTabs : setRightTabs;
+        const incoming = event.payload.entries;
+        if (incoming.length === 0) return;
+        setter((prev) =>
+          prev.map((t) => {
+            if (t.id !== active.tabId || !t.searchActive) return t;
+            const seen = new Set(t.searchResults.map((x) => x.path));
+            const unique = incoming.filter((x) => !seen.has(x.path));
+            if (unique.length === 0) {
+              return { ...t, elapsedMs: event.payload.elapsed_ms };
+            }
+            return {
+              ...t,
+              searchResults: [...t.searchResults, ...unique],
+              elapsedMs: event.payload.elapsed_ms,
+            };
+          })
+        );
+      }
+    ).then((fn) => {
+      unlistenBatch = fn;
+    });
+
+    listen<{ search_id: number; total_found: number; elapsed_ms: number }>(
+      'search-done',
+      (event) => {
+        const active = activeSearchRef.current;
+        if (!active || event.payload.search_id !== active.id) return;
+        const setter = active.side === 'left' ? setLeftTabs : setRightTabs;
+        setter((prev) =>
+          prev.map((t) =>
+            t.id === active.tabId
+              ? {
+                  ...t,
+                  isSearching: false,
+                  elapsedMs: event.payload.elapsed_ms,
+                }
+              : t
+          )
+        );
+      }
+    ).then((fn) => {
+      unlistenDone = fn;
+    });
+
+    return () => {
+      unlistenBatch?.();
+      unlistenDone?.();
+    };
+  }, []);
+
+  const triggerGlobalSearch = useCallback(
+    async (overrideQuery?: string) => {
+      if (!curTab) return;
+      const q = (overrideQuery ?? curTab.filterText).trim();
+      if (!q) {
+        activeSearchRef.current = null;
+        api.cancelSearch().catch(() => {});
+        patchActiveTab((t) => ({
+          ...t,
+          searchActive: false,
+          searchScope: 'folder',
+          searchResults: [],
+          isSearching: false,
+        }));
+        return;
+      }
+      setSearchScope('global');
+      setIsThisPc(false);
+      const searchId = nextSearchIdRef.current++;
+      activeSearchRef.current = { id: searchId, side: currentSide, tabId: curTab.id };
       patchActiveTab((t) => ({
         ...t,
-        searchResults: res.entries,
-        elapsedMs: res.elapsed_ms,
+        filterText: q,
+        error: null,
+        searchActive: true,
+        searchScope: 'global',
+        isSearching: true,
+        searchResults: [],
+      }));
+      try {
+        let roots = drives.map((d) => d.mount_point).filter(Boolean);
+        if (roots.length === 0) {
+          const fresh = await api.getDrives();
+          setDrives(fresh);
+          roots = fresh.map((d) => d.mount_point).filter(Boolean);
+        }
+        await api.startSearch(searchId, roots, q, config.show_hidden);
+      } catch (e) {
+        if (activeSearchRef.current?.id === searchId) {
+          patchActiveTab((t) => ({ ...t, isSearching: false }));
+        }
+        showToast(`Global search failed: ${e}`, true);
+      }
+    },
+    [curTab, currentSide, drives, config.show_hidden, patchActiveTab, showToast]
+  );
+
+  const triggerDeepSearch = useCallback(async () => {
+    if (!curTab) return;
+    if (isThisPc || searchScope === 'global') {
+      await triggerGlobalSearch();
+      return;
+    }
+    if (curTab.archiveInner !== null) return;
+    const q = curTab.filterText.trim();
+    if (!q) {
+      activeSearchRef.current = null;
+      api.cancelSearch().catch(() => {});
+      patchActiveTab((t) => ({
+        ...t,
+        searchActive: false,
+        searchScope: 'folder',
+        searchResults: [],
         isSearching: false,
       }));
+      return;
+    }
+    const searchId = nextSearchIdRef.current++;
+    activeSearchRef.current = { id: searchId, side: currentSide, tabId: curTab.id };
+    patchActiveTab((t) => ({
+      ...t,
+      searchActive: true,
+      searchScope: 'folder',
+      isSearching: true,
+      searchResults: [],
+    }));
+    try {
+      await api.startSearch(searchId, [curTab.path], q, config.show_hidden);
     } catch (e) {
-      patchActiveTab((t) => ({ ...t, isSearching: false }));
+      if (activeSearchRef.current?.id === searchId) {
+        patchActiveTab((t) => ({ ...t, isSearching: false }));
+      }
       showToast(`Search failed: ${e}`, true);
     }
-  }, [curTab, config.show_hidden, patchActiveTab, showToast]);
+  }, [curTab, currentSide, isThisPc, searchScope, triggerGlobalSearch, config.show_hidden, patchActiveTab, showToast]);
+
+  const goHome = useCallback(() => {
+    const home = quickAccess[0]?.path;
+    if (home) navigate(home, null);
+    else setIsThisPc(true);
+  }, [quickAccess, navigate]);
 
   const visibleEntries = useCallback(
     (tab: TabState | undefined): FileEntry[] => {
@@ -1323,6 +1468,13 @@ export default function App() {
         }
         return;
       }
+      if (ctrl && e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setSearchScope('global');
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
       if (ctrl && e.shiftKey && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         setModal({ type: 'mkdir' });
@@ -1841,28 +1993,43 @@ export default function App() {
 
           {/* Search input (fluid width for narrow split windows) */}
           <div
-            className="shrink-0 h-[28px] px-[9px] rounded-[7px] flex items-center gap-[7px]"
+            className="shrink-0 h-[28px] pl-[9px] pr-[4px] rounded-[7px] flex items-center gap-[6px]"
             style={{
-              width: 'clamp(160px, 22vw, 270px)',
+              width: 'clamp(190px, 24vw, 310px)',
               background: 'var(--bg-card)',
-              border: '1px solid var(--border)',
+              border:
+                searchScope === 'global' || isThisPc
+                  ? '1px solid color-mix(in srgb, var(--accent) 55%, var(--border))'
+                  : '1px solid var(--border)',
             }}
           >
             <Search size={13.5} style={{ color: 'var(--text-muted)' }} className="shrink-0" />
             <input
+              ref={searchInputRef}
               value={curTab?.filterText ?? ''}
               placeholder={
-                isThisPc
-                  ? 'Search folder'
+                isThisPc || searchScope === 'global'
+                  ? 'Search all drives (Enter)'
                   : `Search ${pathTitle(curTab?.path ?? '', curTab?.archiveInner ?? null)} (Enter = deep)`
               }
               onChange={(e) => {
                 const v = e.target.value;
+                if (!v.trim()) {
+                  activeSearchRef.current = null;
+                  api.cancelSearch().catch(() => {});
+                  patchActiveTab((t) => ({
+                    ...t,
+                    filterText: v,
+                    searchActive: false,
+                    searchScope: 'folder',
+                    searchResults: [],
+                    isSearching: false,
+                  }));
+                  return;
+                }
                 patchActiveTab((t) => ({
                   ...t,
                   filterText: v,
-                  searchActive: v ? t.searchActive : false,
-                  searchResults: v ? t.searchResults : [],
                 }));
               }}
               onKeyDown={(e) => {
@@ -1874,22 +2041,51 @@ export default function App() {
             {(curTab?.filterText || curTab?.searchActive) && (
               <button
                 type="button"
-                title="Clear filter"
-                onClick={() =>
+                title="Clear search"
+                onClick={() => {
+                  activeSearchRef.current = null;
+                  api.cancelSearch().catch(() => {});
                   patchActiveTab((t) => ({
                     ...t,
                     filterText: '',
                     searchActive: false,
+                    searchScope: 'folder',
                     searchResults: [],
                     isSearching: false,
-                  }))
-                }
-                className="w-[18px] h-[18px] rounded-[4px] flex items-center justify-center cursor-pointer bg-transparent border-0"
+                  }));
+                }}
+                className="w-[18px] h-[18px] rounded-[4px] flex items-center justify-center cursor-pointer bg-transparent border-0 shrink-0"
                 style={{ color: 'var(--text-muted)' }}
               >
                 <X size={12} />
               </button>
             )}
+            <button
+              type="button"
+              title={
+                searchScope === 'global'
+                  ? 'Global search ON — searching all drives (Ctrl+Shift+F)'
+                  : 'Search all drives (Ctrl+Shift+F)'
+              }
+              onClick={() => {
+                const next = searchScope === 'global' ? 'folder' : 'global';
+                setSearchScope(next);
+                if (next === 'global' && curTab?.filterText.trim()) {
+                  triggerGlobalSearch();
+                } else {
+                  searchInputRef.current?.focus();
+                }
+              }}
+              className="gf-press gf-focus w-[20px] h-[20px] rounded-[5px] flex items-center justify-center cursor-pointer border-0 shrink-0"
+              style={{
+                background:
+                  searchScope === 'global' || isThisPc ? 'var(--accent-soft)' : 'transparent',
+                color:
+                  searchScope === 'global' || isThisPc ? 'var(--accent)' : 'var(--text-muted)',
+              }}
+            >
+              <Globe size={12.5} />
+            </button>
           </div>
         </div>
 
@@ -2259,9 +2455,17 @@ export default function App() {
                   isLoading={leftTabs[leftIdx]?.isLoading ?? false}
                   isSearching={leftTabs[leftIdx]?.isSearching ?? false}
                   error={leftTabs[leftIdx]?.error ?? null}
+                  currentPath={leftTabs[leftIdx]?.path}
+                  canGoBack={(leftTabs[leftIdx]?.backStack.length ?? 0) > 0}
+                  isGlobalSearch={leftTabs[leftIdx]?.searchScope === 'global'}
                   hasFilter={Boolean(leftTabs[leftIdx]?.filterText.trim())}
                   archiveInner={leftTabs[leftIdx]?.archiveInner ?? null}
                   onExitArchive={() => goUp()}
+                  onGoBack={goBack}
+                  onOpenParent={(p) => navigate(p, null, 'left')}
+                  onRetry={() => refreshSide('left')}
+                  onGoHome={goHome}
+                  onSearchGlobal={(q) => triggerGlobalSearch(q)}
                   onSort={(c) => handleSort('left', c)}
                   onSelect={(e, ctrl, shift) => handleSelect('left', e, ctrl, shift)}
                   onOpen={(e) => openEntry(e, 'left')}
@@ -2313,9 +2517,17 @@ export default function App() {
                   isLoading={rightTabs[rightIdx]?.isLoading ?? false}
                   isSearching={rightTabs[rightIdx]?.isSearching ?? false}
                   error={rightTabs[rightIdx]?.error ?? null}
+                  currentPath={rightTabs[rightIdx]?.path}
+                  canGoBack={(rightTabs[rightIdx]?.backStack.length ?? 0) > 0}
+                  isGlobalSearch={rightTabs[rightIdx]?.searchScope === 'global'}
                   hasFilter={Boolean(rightTabs[rightIdx]?.filterText.trim())}
                   archiveInner={rightTabs[rightIdx]?.archiveInner ?? null}
                   onExitArchive={() => goUp()}
+                  onGoBack={goBack}
+                  onOpenParent={(p) => navigate(p, null, 'right')}
+                  onRetry={() => refreshSide('right')}
+                  onGoHome={goHome}
+                  onSearchGlobal={(q) => triggerGlobalSearch(q)}
                   onSort={(c) => handleSort('right', c)}
                   onSelect={(e, ctrl, shift) => handleSelect('right', e, ctrl, shift)}
                   onOpen={(e) => openEntry(e, 'right')}
@@ -2360,9 +2572,17 @@ export default function App() {
               isLoading={curTab?.isLoading ?? false}
               isSearching={curTab?.isSearching ?? false}
               error={curTab?.error ?? null}
+              currentPath={curTab?.path}
+              canGoBack={(curTab?.backStack.length ?? 0) > 0}
+              isGlobalSearch={curTab?.searchScope === 'global'}
               hasFilter={Boolean(curTab?.filterText.trim())}
               archiveInner={curTab?.archiveInner ?? null}
               onExitArchive={() => goUp()}
+              onGoBack={goBack}
+              onOpenParent={(p) => navigate(p, null)}
+              onRetry={() => refreshSide()}
+              onGoHome={goHome}
+              onSearchGlobal={(q) => triggerGlobalSearch(q)}
               onSort={(c) => handleSort('left', c)}
               onSelect={(e, ctrl, shift) => handleSelect('left', e, ctrl, shift)}
               onOpen={(e) => openEntry(e, 'left')}

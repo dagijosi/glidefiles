@@ -1,6 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Archive, ChevronDown, ChevronUp, Folder, Search } from 'lucide-react';
+import {
+  AlertTriangle,
+  Archive,
+  ArrowLeft,
+  ChevronDown,
+  ChevronUp,
+  Folder,
+  FolderOutput,
+  FolderSearch,
+  Globe,
+  Home,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+} from 'lucide-react';
 import type {
   DateFormatMode,
   FileTagDef,
@@ -10,7 +24,7 @@ import type {
 } from '../preferences';
 import { DEFAULT_TAGS } from '../preferences';
 import type { FileEntry, SortColumn, SortDirection, ViewMode } from '../types';
-import { entryTypeLabel, formatBytes, formatGridName, formatTimestamp } from '../utils';
+import { entryTypeLabel, formatBytes, formatGridName, formatTimestamp, parentPath } from '../utils';
 import { FileIcon } from './FileIcon';
 
 interface FilePaneViewProps {
@@ -38,15 +52,83 @@ interface FilePaneViewProps {
   isLoading: boolean;
   isSearching: boolean;
   error: string | null;
+  currentPath?: string;
+  canGoBack?: boolean;
+  isGlobalSearch?: boolean;
   hasFilter: boolean;
   archiveInner: string | null;
   onExitArchive: () => void;
+  onGoBack?: () => void;
+  onOpenParent?: (parent: string) => void;
+  onRetry?: () => void;
+  onGoHome?: () => void;
+  onSearchGlobal?: (query?: string) => void;
   onSort: (col: SortColumn) => void;
   onSelect: (entry: FileEntry, ctrl: boolean, shift: boolean) => void;
   onOpen: (entry: FileEntry) => void;
   onContextMenu: (e: React.MouseEvent, entry: FileEntry) => void;
   onBgContextMenu?: (e: React.MouseEvent) => void;
   onClearSelection: () => void;
+}
+
+function classifyFsError(error: string): {
+  kind: 'not_found' | 'access_denied' | 'invalid' | 'unknown';
+  title: string;
+  description: string;
+} {
+  const lower = error.toLowerCase();
+  if (
+    lower.includes('os error 3') ||
+    lower.includes('os error 2') ||
+    lower.includes('cannot find the path') ||
+    lower.includes('cannot find the file') ||
+    lower.includes('no such file or directory')
+  ) {
+    return {
+      kind: 'not_found',
+      title: 'Folder not found',
+      description: 'This path does not exist, or it may have been moved, renamed, or deleted.',
+    };
+  }
+  if (
+    lower.includes('os error 5') ||
+    lower.includes('access is denied') ||
+    lower.includes('permission denied')
+  ) {
+    return {
+      kind: 'access_denied',
+      title: 'Access denied',
+      description: 'You do not have permission to view this folder.',
+    };
+  }
+  if (
+    lower.includes('os error 123') ||
+    lower.includes('os error 267') ||
+    lower.includes('directory name is invalid') ||
+    lower.includes('syntax is incorrect') ||
+    lower.includes('not a directory')
+  ) {
+    return {
+      kind: 'invalid',
+      title: 'Invalid path',
+      description: 'Check the path format and make sure it points to a folder.',
+    };
+  }
+  return {
+    kind: 'unknown',
+    title: 'Unable to open folder',
+    description: 'An unexpected error occurred while reading this location.',
+  };
+}
+
+function extractSearchTerm(path?: string): string {
+  if (!path) return '';
+  const clean = path.replace(/[\\/]+$/, '').trim();
+  if (!clean) return '';
+  const parts = clean.split(/[\\/]/).filter(Boolean);
+  const last = parts[parts.length - 1] ?? '';
+  if (/^[A-Za-z]:$/.test(last)) return '';
+  return last;
 }
 
 const GRID_PAD_X = 10;
@@ -77,9 +159,17 @@ export function FilePaneView({
   isLoading,
   isSearching,
   error,
+  currentPath,
+  canGoBack = false,
+  isGlobalSearch = false,
   hasFilter,
   archiveInner,
   onExitArchive,
+  onGoBack,
+  onOpenParent,
+  onRetry,
+  onGoHome,
+  onSearchGlobal,
   onSort,
   onSelect,
   onOpen,
@@ -224,6 +314,28 @@ export function FilePaneView({
         <div className="gf-file-area-bg-image" />
         <div className="gf-file-area-bg-pattern" />
       </div>
+      {/* Live streaming search status bar */}
+      {isSearching && entries.length > 0 && (
+        <div
+          className="mx-[12px] mt-[8px] px-[10px] py-[4px] rounded-[7px] flex items-center justify-between shrink-0 text-[12px]"
+          style={{
+            background: 'var(--bg-card)',
+            border: '1px solid var(--border)',
+            color: 'var(--text-muted)',
+          }}
+        >
+          <div className="flex items-center gap-[7px]">
+            <Search size={12.5} style={{ color: 'var(--accent)' }} />
+            <span>
+              {isGlobalSearch ? 'Searching all drives…' : 'Searching subfolders…'}
+            </span>
+          </div>
+          <span className="font-mono-num" style={{ color: 'var(--text-secondary)' }}>
+            {entries.length} found
+          </span>
+        </div>
+      )}
+
       {/* Archive banner */}
       {archiveInner !== null && (
         <div
@@ -306,7 +418,7 @@ export function FilePaneView({
       {/* Main scrollable virtualized content */}
       <div
         ref={scrollRef}
-        className="flex-1 min-h-0 overflow-auto relative z-[1]"
+        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden relative z-[1]"
         onClick={(e) => {
           if (e.target === e.currentTarget) onClearSelection();
         }}
@@ -316,15 +428,163 @@ export function FilePaneView({
           onBgContextMenu?.(e);
         }}
       >
-        {error ? (
-          <div className="p-[24px] text-[13px]" style={{ color: 'var(--danger)' }}>
-            {error}
-          </div>
-        ) : entries.length === 0 ? (
+        {error ? (() => {
+          const info = classifyFsError(error);
+          const searchTerm = extractSearchTerm(currentPath);
+          const parent = currentPath ? parentPath(currentPath) : null;
+          const Icon =
+            info.kind === 'not_found'
+              ? FolderSearch
+              : info.kind === 'access_denied'
+              ? ShieldAlert
+              : AlertTriangle;
+          return (
+            <div className="h-full w-full flex items-center justify-center p-[24px]">
+              <div className="w-full max-w-[440px] flex flex-col items-center text-center gap-[14px]">
+                <div
+                  className="w-[46px] h-[46px] rounded-[12px] flex items-center justify-center"
+                  style={{
+                    background: 'var(--bg-card)',
+                    border: '1px solid var(--border)',
+                    color: info.kind === 'access_denied' ? 'var(--danger-muted)' : 'var(--text-muted)',
+                  }}
+                >
+                  <Icon size={21} strokeWidth={1.6} />
+                </div>
+
+                <div className="flex flex-col gap-[5px]">
+                  <div className="text-[15px] font-medium" style={{ color: 'var(--text-primary)' }}>
+                    {info.title}
+                  </div>
+                  <div className="text-[13px] leading-[1.45]" style={{ color: 'var(--text-muted)' }}>
+                    {info.description}
+                  </div>
+                </div>
+
+                {currentPath && (
+                  <div
+                    className="max-w-full px-[10px] py-[5px] rounded-[7px] font-code text-[12px] truncate"
+                    title={currentPath}
+                    style={{
+                      background: 'var(--bg-card)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    {currentPath}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-center gap-[8px] mt-[2px]">
+                  {(info.kind === 'not_found' || info.kind === 'invalid') &&
+                    searchTerm &&
+                    onSearchGlobal && (
+                      <button
+                        type="button"
+                        onClick={() => onSearchGlobal(searchTerm)}
+                        className="gf-press gf-focus h-[30px] px-[12px] rounded-[7px] flex items-center gap-[6px] text-[12px] font-medium cursor-pointer border-0"
+                        style={{
+                          background: 'var(--accent)',
+                          color: 'var(--on-accent)',
+                        }}
+                      >
+                        <Globe size={13.5} />
+                        <span>Search everywhere for “{searchTerm}”</span>
+                      </button>
+                    )}
+
+                  {canGoBack && onGoBack && (
+                    <button
+                      type="button"
+                      onClick={onGoBack}
+                      className="gf-press gf-focus h-[30px] px-[11px] rounded-[7px] flex items-center gap-[6px] text-[12px] cursor-pointer"
+                      style={{
+                        background: 'var(--bg-card)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <ArrowLeft size={13.5} />
+                      <span>Go back</span>
+                    </button>
+                  )}
+
+                  {parent && onOpenParent && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenParent(parent)}
+                      className="gf-press gf-focus h-[30px] px-[11px] rounded-[7px] flex items-center gap-[6px] text-[12px] cursor-pointer"
+                      style={{
+                        background: 'var(--bg-card)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <FolderOutput size={13.5} />
+                      <span>Open parent</span>
+                    </button>
+                  )}
+
+                  {onRetry && (
+                    <button
+                      type="button"
+                      onClick={onRetry}
+                      className="gf-press gf-focus h-[30px] px-[11px] rounded-[7px] flex items-center gap-[6px] text-[12px] cursor-pointer"
+                      style={{
+                        background: 'var(--bg-card)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <RefreshCw size={13} />
+                      <span>Retry</span>
+                    </button>
+                  )}
+
+                  {onGoHome && (
+                    <button
+                      type="button"
+                      onClick={onGoHome}
+                      className="gf-press gf-focus h-[30px] px-[11px] rounded-[7px] flex items-center gap-[6px] text-[12px] cursor-pointer"
+                      style={{
+                        background: 'var(--bg-card)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <Home size={13.5} />
+                      <span>Home</span>
+                    </button>
+                  )}
+                </div>
+
+                <details className="w-full mt-[4px] text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  <summary className="cursor-pointer select-none opacity-80 hover:opacity-100">
+                    Technical details
+                  </summary>
+                  <div
+                    className="mt-[6px] px-[10px] py-[6px] rounded-[6px] font-code text-[11px] text-left break-words"
+                    style={{
+                      background: 'var(--bg-card)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--text-muted)',
+                    }}
+                  >
+                    {error}
+                  </div>
+                </details>
+              </div>
+            </div>
+          );
+        })() : entries.length === 0 ? (
           <div className="h-full w-full flex flex-col items-center justify-center gap-[10px]">
             {isLoading || isSearching ? (
               <div className="text-[13px]" style={{ color: 'var(--text-secondary)' }}>
-                {isSearching ? 'Searching subfolders…' : 'Loading folder…'}
+                {isSearching
+                  ? isGlobalSearch
+                    ? 'Searching all drives…'
+                    : 'Searching subfolders…'
+                  : 'Loading folder…'}
               </div>
             ) : (
               <>
@@ -337,6 +597,21 @@ export function FilePaneView({
                 <div className="text-[13px]" style={{ color: 'var(--text-secondary)' }}>
                   {hasFilter ? 'No results found' : 'This folder is empty'}
                 </div>
+                {hasFilter && !isGlobalSearch && onSearchGlobal && (
+                  <button
+                    type="button"
+                    onClick={() => onSearchGlobal()}
+                    className="gf-press gf-focus mt-[2px] h-[28px] px-[11px] rounded-[7px] flex items-center gap-[6px] text-[12px] cursor-pointer"
+                    style={{
+                      background: 'var(--bg-card)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <Globe size={13} style={{ color: 'var(--accent)' }} />
+                    <span>Search all drives</span>
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -468,6 +743,7 @@ export function FilePaneView({
           </div>
         ) : (
           <div
+            key={`${currentPath ?? ''}-${isGlobalSearch ? 'g' : hasFilter ? 'f' : 'd'}`}
             style={{
               height: gridVirtualizer.getTotalSize() + GRID_PAD_TOP + 8,
               width: '100%',
@@ -479,7 +755,7 @@ export function FilePaneView({
               const slice = entries.slice(startIdx, startIdx + gridCols);
               return (
                 <div
-                  key={vRow.index}
+                  key={`${vRow.index}-${gridCols}`}
                   className="flex items-start absolute"
                   style={{
                     top: GRID_PAD_TOP + vRow.start,

@@ -16,7 +16,7 @@ use glidefiles_core::fs_ops::{
 };
 use glidefiles_core::loader::read_fs_dir;
 use glidefiles_core::model::{sort_entries, EntryKind, FileEntry, SortColumn, SortDirection};
-use glidefiles_core::search::search_dir_sync;
+use glidefiles_core::search::{search_dir_sync, search_roots_streaming};
 use glidefiles_core::{ConflictPolicy, JobEvent, UndoAction};
 use glidefiles_core::preview::load_preview;
 use glidefiles_core::system::{default_start_dir, list_drives, quick_access_items};
@@ -57,7 +57,7 @@ struct JobProgressPayload {
     error: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct EntryDto {
     name: String,
     path: String,
@@ -345,6 +345,110 @@ async fn search_directory(
             entries: results,
             elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
             path: root,
+            archive_inner: None,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SearchBatchPayload {
+    search_id: u64,
+    entries: Vec<EntryDto>,
+    elapsed_ms: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SearchDonePayload {
+    search_id: u64,
+    total_found: usize,
+    elapsed_ms: f64,
+}
+
+#[tauri::command]
+fn start_search(
+    search_id: u64,
+    roots: Vec<String>,
+    query: String,
+    show_hidden: bool,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Ok(mut guard) = state.active_search_cancel.lock() {
+        if let Some(prev) = guard.replace(Arc::clone(&cancel)) {
+            prev.store(true, Ordering::Relaxed);
+        }
+    }
+    let root_paths: Vec<PathBuf> = roots.into_iter().map(PathBuf::from).collect();
+    std::thread::Builder::new()
+        .name(format!("glide-search-{search_id}"))
+        .spawn(move || {
+            let start = Instant::now();
+            let app_batch = app.clone();
+            let total_found = search_roots_streaming(
+                &root_paths,
+                &query,
+                show_hidden,
+                &cancel,
+                2000,
+                |batch| {
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let _ = app_batch.emit(
+                        "search-batch",
+                        SearchBatchPayload {
+                            search_id,
+                            entries: batch.into_iter().map(EntryDto::from).collect(),
+                            elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+                        },
+                    );
+                },
+            );
+            if !cancel.load(Ordering::Relaxed) {
+                let _ = app.emit(
+                    "search-done",
+                    SearchDonePayload {
+                        search_id,
+                        total_found,
+                        elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+                    },
+                );
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn search_drives(
+    roots: Vec<String>,
+    query: String,
+    show_hidden: bool,
+    state: State<'_, AppState>,
+) -> Result<DirResponse, String> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Ok(mut guard) = state.active_search_cancel.lock() {
+        if let Some(prev) = guard.replace(Arc::clone(&cancel)) {
+            prev.store(true, Ordering::Relaxed);
+        }
+    }
+    let root_paths: Vec<PathBuf> = roots.into_iter().map(PathBuf::from).collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        let start = Instant::now();
+        let collected = Mutex::new(Vec::new());
+        search_roots_streaming(&root_paths, &query, show_hidden, &cancel, 2000, |batch| {
+            if let Ok(mut guard) = collected.lock() {
+                guard.extend(batch.into_iter().map(EntryDto::from));
+            }
+        });
+        let results = collected.into_inner().unwrap_or_default();
+        Ok(DirResponse {
+            entries: results,
+            elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+            path: "This PC".to_string(),
             archive_inner: None,
         })
     })
@@ -1169,6 +1273,8 @@ fn main() {
             get_drives,
             list_directory,
             search_directory,
+            search_drives,
+            start_search,
             cancel_search,
             cancel_job,
             get_thumbnail,

@@ -115,6 +115,7 @@ export interface TabState {
   entries: FileEntry[];
   searchResults: FileEntry[];
   searchActive: boolean;
+  searchScope?: 'folder' | 'global';
   isSearching: boolean;
   isLoading: boolean;
   error: string | null;
